@@ -1,0 +1,198 @@
+'use strict';
+// Signal-only policy. Notification transport and native UI live in Porthole.
+const {EventEmitter}=require('node:events');
+const {randomBytes}=require('node:crypto');
+const {spawn}=require('node:child_process');
+const CAPABILITY='porthole.notification-replies';
+const NAVIGATION='porthole.notification-navigation';
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REQUEST=/^[0-9a-f]{32}$/;
+const uuid=value=>typeof value==='string'&&UUID.test(value);
+const validText=text=>typeof text==='string'&&text.trim().length>0&&!text.includes('\0')&&Buffer.byteLength(text,'utf8')<=65536;
+class BrokerTransport extends EventEmitter {
+  constructor() {
+    super();this.pending='';this.child=null;this.closed=false;
+  }
+  start() {
+    try {
+      this.child=spawn('python3',['/usr/local/bin/porthole-notification-broker'],{stdio:['pipe','pipe','ignore']});
+      this.child.stdout.setEncoding('utf8');
+      this.child.stdout.on('data',chunk=>{
+        this.pending+=chunk;
+        if(Buffer.byteLength(this.pending)>1024*1024){this.close();return;}
+        let end;
+        while((end=this.pending.indexOf('\n'))>=0){
+          const line=this.pending.slice(0,end);this.pending=this.pending.slice(end+1);
+          try{this.emit('message',JSON.parse(line));}catch{}
+        }
+      });
+      this.child.stdin.on('error',()=>this.close());
+      this.child.on('error',()=>this.close());this.child.on('exit',()=>this.close());
+    } catch {this.close();}
+  }
+  send(value) {
+    if(this.closed||!this.child?.stdin?.writable||this.child.stdin.writableLength>1024*1024)return false;
+    try {this.child.stdin.write(JSON.stringify(value)+'\n');return true;}catch {this.close();return false;}
+  }
+  close() {
+    if(this.closed)return;this.closed=true;
+    this.child?.stdin?.end();this.emit('close');
+  }
+}
+function createAdapter({window,getPreSendChecks,transport,lookupMessage=null}) {
+  let ready=false,navigationReady=false,alive=true,navigationGeneration=0;
+  const notes=new Map(),navigationRequests=new Map();
+  function currentProfile() {
+    if(!alive||!navigationReady||typeof lookupMessage!=='function'||
+      typeof window.reduxStore?.dispatch!=='function'||typeof window.reduxActions?.conversations?.showConversation!=='function'||typeof window.Events?.showConversationViaNotification!=='function'||
+      typeof window.IPC?.showWindow!=='function'||typeof window.ConversationController?.get!=='function'||
+      typeof window.ConversationController?.getOurConversationId!=='function')return null;
+    try {const profile=window.ConversationController.getOurConversationId();return uuid(profile)?profile:null;}catch{return null;}
+  }
+  function navigationTargetFor(data) {
+    if(!['Message','Reaction','UnreadReminder'].includes(data?.type)||data.storyId!=null||!uuid(data.conversationId)||
+      (data.messageId!=null&&!uuid(data.messageId)))return null;
+    const profile=currentProfile();if(!profile)return null;
+    try {if(!window.ConversationController.get(data.conversationId))return null;}catch{return null;}
+    return JSON.stringify({v:1,profile,conversation:data.conversationId,message:data.messageId??null});
+  }
+  function decodeTarget(value) {
+    if(typeof value!=='string'||value.includes('\0')||Buffer.byteLength(value,'utf8')>4096)return null;
+    try {
+      const target=JSON.parse(value);
+      if(!target||typeof target!=='object'||Array.isArray(target)||
+        Object.keys(target).sort().join(',')!=='conversation,message,profile,v'||target.v!==1||
+        !uuid(target.profile)||!uuid(target.conversation)||(target.message!==null&&!uuid(target.message)))return null;
+      return target;
+    }catch{return null;}
+  }
+  function navigate(message) {
+    const {request,target:value,deadline}=message;
+    const emit=status=>transport.send({op:'navigation-result',request,status});
+    if(typeof request!=='string'||!REQUEST.test(request)||!Number.isSafeInteger(deadline)){emit('unsupported');return;}
+    const expires=Math.min(deadline,Date.now()+30000);
+    const previous=navigationRequests.get(request);
+    if(previous){
+      if(previous.target!==value){emit('unsupported');return;}
+      previous.deadline=Math.min(previous.deadline,expires);previous.promise.then(emit);return;
+    }
+    const generation=++navigationGeneration;
+    if(expires<=Date.now()){emit('unavailable');return;}
+    if(!currentProfile()){emit('not-ready');return;}
+    const target=decodeTarget(value);
+    if(!target){emit('unsupported');return;}
+    const record={target:value,deadline:expires,done:false,promise:null};
+    record.promise=Promise.resolve().then(async()=>{
+      const valid=()=>alive&&navigationReady&&generation===navigationGeneration;
+      const expired=()=>Date.now()>=record.deadline;
+      if(!valid())return 'canceled';
+      if(expired())return 'unavailable';
+      if(currentProfile()!==target.profile)return 'profile-mismatch';
+      try {
+        if(!window.ConversationController.get(target.conversation))return 'not-found';
+        let messageId;
+        if(target.message){
+          let attributes;
+          try {attributes=await lookupMessage(target.message);}catch{}
+          if(attributes?.id===target.message&&attributes.conversationId===target.conversation)messageId=target.message;
+        }
+        if(!valid())return 'canceled';
+        if(expired())return 'unavailable';
+        if(currentProfile()!==target.profile)return 'profile-mismatch';
+        if(!window.ConversationController.get(target.conversation))return 'not-found';
+        window.IPC.showWindow();
+        if(!valid()||currentProfile()!==target.profile)return 'canceled';
+        if(expired())return 'unavailable';
+        window.Events.showConversationViaNotification({conversationId:target.conversation,...(messageId?{messageId}:{})});
+        return 'opened';
+      }catch{return 'unknown';}
+    });
+    navigationRequests.set(request,record);
+    record.promise.then(status=>{
+      record.done=true;emit(status);
+      // Bounded idempotency history; pending lookups are never evicted.
+      if(navigationRequests.size>512){for(const [id,entry] of navigationRequests){if(entry.done&&id!==request){navigationRequests.delete(id);break;}}}
+    });
+  }
+  function conversationFor(data) {
+    if(data?.type!=='Message'||typeof data.conversationId!=='string'||!data.conversationId||
+        typeof data.messageId!=='string'||!data.messageId||data.storyId!=null||data.reaction!=null||data.pollVote!=null)return null;
+    try {
+      const model=window.ConversationController?.get(data.conversationId);
+      if(!model||typeof model.getAccepted!=='function'||typeof model.isBlocked!=='function'||
+          typeof model.enqueueMessageForSend!=='function'||typeof window.reduxStore?.dispatch!=='function'||
+          typeof getPreSendChecks()!=='function')return null;
+      return model.getAccepted({ignoreEmptyConvo:true})&&!model.isBlocked()?model:null;
+    }catch{return null;}
+  }
+  function restore(note) {
+    if(note.closed||note.consumed||note.fallback)return;
+    try {note.fallback=note.makeOriginal();note.fallback.onclick=note.onclick;}catch{}
+    notes.delete(note.token);
+  }
+  function close(note) {
+    if(note.closed)return;note.closed=true;notes.delete(note.token);
+    note.fallback?.close?.();
+    transport.send({op:'close',token:note.token});
+  }
+  async function reply(message) {
+    const note=notes.get(message.token);
+    const result=status=>transport.send({op:'result',request:message.request,status});
+    if(!note||!note.canReply||note.closed||note.consumed||typeof message.request!=='string'||!validText(message.text)){result('rejected');return;}
+    note.consumed=true;let status='rejected',enqueueStarted=false,callbackRan=false,focusTimer;
+    try {
+      if(!conversationFor(note.data)){result(status);close(note);return;}
+      // Normal checks can display an identity-verification prompt. Bring Signal up
+      // only when those checks remain pending, not for an ordinary background reply.
+      focusTimer=setTimeout(()=>{if(ready&&!note.closed&&notes.get(note.token)===note)try{window.IPC?.showWindow?.();}catch{}},1000);
+      await getPreSendChecks()(note.data.conversationId,{message:message.text,draftAttachments:[]},
+        window.reduxStore.dispatch,async()=>{
+          if(callbackRan)return;callbackRan=true;clearTimeout(focusTimer);
+          if(!ready||note.closed||notes.get(note.token)!==note)return;
+          const model=conversationFor(note.data);if(!model)return;
+          enqueueStarted=true;
+          const queued=await model.enqueueMessageForSend({body:message.text,attachments:[]},{dontClearDraft:true});
+          status=queued&&typeof queued.id==='string'&&queued.id?'accepted':'unknown';
+        });
+    }catch{status=enqueueStarted?'unknown':'rejected';}
+    finally{clearTimeout(focusTimer);}
+    result(status);close(note);
+  }
+  transport.on('message',message=>{
+    if(!message||typeof message!=='object')return;
+    if(message.op==='ready'){ready=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes(CAPABILITY);navigationReady=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes(NAVIGATION);return;}
+    if(message.op==='navigate'){navigate(message);return;}
+    const note=notes.get(message.token);
+    if(message.op==='reply'){void reply(message);return;}
+    if(!note)return;
+    if(message.op==='action'&&!note.closed&&!note.consumed){const click=note.onclick;close(note);if(typeof click==='function')click.call(note);}
+    else if(message.op==='closed'){note.closed=true;notes.delete(note.token);}
+    else if(message.op==='error'){restore(note);transport.send({op:'close',token:note.token});}
+  });
+  transport.on('close',()=>{ready=false;navigationReady=false;alive=false;navigationGeneration++;for(const note of [...notes.values()])restore(note);notes.clear();});
+  return {
+    notification(data,Constructor,args) {
+      const fallback=()=>Reflect.construct(Constructor,args);
+      const navigationTarget=navigationTargetFor(data);
+      const canReply=ready&&!!conversationFor(data);
+      if((!canReply&&!navigationTarget)||notes.size>=32||typeof args?.[0]!=='string'||typeof args?.[1]?.body!=='string')return fallback();
+      const token=randomBytes(16).toString('hex');
+      const note={token,data:{type:data.type,conversationId:data.conversationId,messageId:data.messageId},closed:false,consumed:false,canReply,onclick:null,makeOriginal:fallback,fallback:null,
+        close(){close(this);}};
+      notes.set(token,note);
+      if(!transport.send({op:'show',token,title:args[0],body:args[1].body,reply:canReply,...(navigationTarget?{navigationTarget}:{})})){
+        notes.delete(token);note.closed=true;return fallback();
+      }
+      return note;
+    },
+    stop(){ready=false;navigationReady=false;alive=false;navigationGeneration++;for(const note of [...notes.values()])close(note);transport.close?.();}
+  };
+}
+function install({window,getPreSendChecks,lookupMessage=null}) {
+  const transport=new BrokerTransport();
+  const adapter=createAdapter({window,getPreSendChecks,transport,lookupMessage});
+  transport.start();
+  window.addEventListener?.('unload',()=>adapter.stop(),{once:true});
+  return adapter;
+}
+module.exports={createAdapter,install,BrokerTransport};

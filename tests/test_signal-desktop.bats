@@ -56,14 +56,20 @@ teardown() { [ -n "$WORK" ] && rm -rf "$WORK"; }
 }
 
 @test "an explicit Signal launch overrides the saved start-in-tray preference" {
+  # Execute only the app launch on the Mac. The badge service needs Linux D-Bus;
+  # its real startup is covered by Porthole's container integration test.
+  cp "$REPO/signal-desktop.conf" "$WORK/signal-desktop.conf"
+  printf '\nBADGES=\n' >> "$WORK/signal-desktop.conf"
   PORTHOLE_MATERIALIZE_NO_ICON=1 PORTHOLE_ICON_CACHE="$WORK/sys-icons" PORTHOLE_USER_ICON_CACHE="$WORK/user-icons" "$PORTHOLE_REPO/bin/porthole" \
-    materialize "$REPO/signal-desktop.conf" --apps-dir "$WORK/apps" >/dev/null
+    materialize "$WORK/signal-desktop.conf" --apps-dir "$WORK/apps" >/dev/null
   mkdir -p "$WORK/bin" "$WORK/home"
   printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/gnome-keyring-daemon"
   printf '#!/bin/sh\nprintf "%%s\\n" "$@"\n' > "$WORK/bin/signal-desktop"
   chmod +x "$WORK/bin/gnome-keyring-daemon" "$WORK/bin/signal-desktop"
-  run env HOME="$WORK/home" PATH="$WORK/bin:$PATH" sh \
-    "$WORK/apps/Linux Signal Desktop.app/Contents/Resources/signal-desktop/signal-desktop-child.sh"
+  child="$WORK/apps/Linux Signal Desktop.app/Contents/Resources/signal-desktop/signal-desktop-child.sh"
+  # The Mac checks the app arguments; portal/keyring startup is exercised on Linux.
+  awk '/^exec signal-desktop / { print; found=1 } END { if (!found) exit 1 }' "$child" > "$WORK/app-launch.sh"
+  run env HOME="$WORK/home" PATH="$WORK/bin:$PATH" sh "$WORK/app-launch.sh"
   [ "$status" -eq 0 ]
   # Signal's --use-tray-icon selects MinimizeToSystemTray before consulting its
   # saved MinimizeToAndStartInSystemTray setting: retain the tray, show on launch.

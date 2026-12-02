@@ -9,8 +9,8 @@ setup() {
 }
 teardown() { [ -n "$WORK" ] && rm -rf "$WORK"; }
 
-@test "the package requires a Porthole that hands the app its links, through shipyard's generated check" {
-  grep -qF -- "--requires 'porthole>=20261121.0'" "$REPO/packaging/macos/build_pkg.sh"
+@test "the package requires a Porthole with restart-safe notification navigation" {
+  grep -qF -- "--requires 'porthole>=20261202.4'" "$REPO/packaging/macos/build_pkg.sh"
 }
 
 @test "no hand-written requirement check is left to drift" {
@@ -69,4 +69,10 @@ teardown() { [ -n "$WORK" ] && rm -rf "$WORK"; }
 # so a signal.me link opens the conversation, and a registration captcha's callback reaches the app.
 @test "the app takes the URL schemes Signal's Linux package registers" {
   [ "$( . "$REPO/signal-desktop.conf"; printf '%s' "$URL_SCHEMES")" = 'sgnl signalcaptcha' ]
+}
+
+@test "Signal opts into generic notifications and unread badges" {
+  . "$REPO/signal-desktop.conf"
+  [ "$NOTIFICATIONS" = yes ]
+  [ "$BADGES" = yes ]
 }
