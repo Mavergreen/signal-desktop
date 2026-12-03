@@ -195,6 +195,55 @@ function navigationReader(tree, scope) {
   return proxies===1?name:null;
 }
 
+// Independently checked optional contracts: incompatibility never disables base notifications.
+function polishFeatures(source,parsed=null) {
+ const result={read:false,archive:false,mute:false,sendState:false};
+ let tree=parsed;try{tree??=acorn.parse(source,{ecmaVersion:'latest',sourceType:'script',allowReturnOutsideFunction:true});}catch{return result;}
+ const methods=new Map(),functions=new Map(),archiveBindings=new Set();
+ const calls=(node,name,predicate=()=>true)=>contains(node,n=>n.type==='CallExpression'&&property(n.callee)===name&&predicate(n));
+ const thisCall=(node,name,predicate=()=>true)=>calls(node,name,n=>n.callee.object?.type==='ThisExpression'&&predicate(n));
+ const field=(node,name)=>node?.type==='ObjectExpression'?node.properties.find(p=>key(p)===name)?.value:null;
+ const isTrue=node=>literalText(node)===true||(node?.type==='UnaryExpression'&&node.operator==='!'&&literalText(node.argument)===0);
+ const defaultReceipt=param=>param?.type==='AssignmentPattern'&&isTrue(field(param.right,'sendReadReceipts'));
+ walk(tree,n=>{
+  if(n.type==='MethodDefinition') {const name=key(n);if(!methods.has(name))methods.set(name,[]);methods.get(name).push(n);}
+  if(n.type==='FunctionDeclaration'&&n.id)functions.set(n.id.name,n);
+  if(n.type==='Property'&&key(n)==='onArchive'&&n.value.type==='Identifier')archiveBindings.add(n.value.name);
+  if(n.type==='FunctionExpression'||n.type==='ArrowFunctionExpression') {
+   const assignments=new Set();
+   walk(n.body,m=>{if(m.type==='AssignmentExpression'&&m.left.type==='MemberExpression'&&literalText(m.right)===property(m.left))assignments.add(property(m.left));});
+   if(['Failed','Pending','Sent','Delivered','Read','Viewed','Skipped'].every(k=>assignments.has(k)))result.sendState=true;
+  }
+ });
+ const one=name=>methods.get(name)?.length===1?methods.get(name)[0].value:null;
+ const marked=one('setMarkedUnread'),read=one('markRead');
+ const markedParam=marked?.params[0]?.name;
+ if(markedParam&&thisCall(marked.body,'set',n=>field(n.arguments[0],'markedUnread')?.name===markedParam)&&
+    thisCall(marked.body,'captureChange',n=>literalText(n.arguments[0])==='markedUnread')&&read?.async&&read.params[0]?.type==='Identifier'&&defaultReceipt(read.params[1])) {
+  const m=read.params[0].name,o=read.params[1].left?.name;
+  const delegates=[];walk(read.body,n=>{
+   if(n.type==='AwaitExpression'&&n.argument.type==='CallExpression') {
+    const c=n.argument,a=c.arguments;
+    if(c.callee.type==='Identifier'&&a.length===3&&a[0].type==='MemberExpression'&&a[0].object.type==='ThisExpression'&&property(a[0])==='attributes'&&a[1].name===m&&a[2].name===o)delegates.push(c.callee.name);
+   }
+  });
+  if(delegates.length===1&&thisCall(read.body,'throttledUpdateUnread')) {
+   const fn=functions.get(delegates[0]),message=fn?.params[1]?.name;
+   result.read=!!(fn?.async&&message&&defaultReceipt(fn.params[2])&&calls(fn.body,'getUnreadByConversationAndMarkRead',n=>{
+    const boundary=field(n.arguments[0],'readMessageReceivedAt');
+    return boundary?.type==='MemberExpression'&&boundary.object.name===message&&property(boundary)==='received_at';
+   }));
+  }
+ }
+ for(const name of archiveBindings) {
+  const fn=functions.get(name);
+  if(fn&&contains(fn,n=>literalText(n)==='onArchive: Conversation not found!')&&calls(fn,'setArchived',n=>n.arguments.length===1&&isTrue(n.arguments[0])))result.archive=true;
+ }
+ const mute=one('setMuteExpiration'),value=mute?.params[0]?.type==='AssignmentPattern'?mute.params[0].left?.name:mute?.params[0]?.name;
+ result.mute=!!(value&&thisCall(mute.body,'set',n=>field(n.arguments[0],'muteExpiresAt')?.name===value)&&thisCall(mute.body,'startMuteTimer')&&thisCall(mute.body,'captureChange',n=>literalText(n.arguments[0])==='mutedUntilTimestamp'));
+ return result;
+}
+
 function patchSource(source) {
   if (source.includes(MARKER)) {
     let tree;try{tree=acorn.parse(source,{ecmaVersion:'latest',sourceType:'script',allowReturnOutsideFunction:true});}catch{throw Error('Unsupported existing adapter syntax');}
@@ -218,9 +267,10 @@ function patchSource(source) {
   const info = analyze(source);
   const reader = navigationReader(info.tree, info.scope);
   const lookup = reader ? `id=>${reader}.getMessageById(id)` : 'null';
+  const features=polishFeatures(source,info.tree);
   const args = info.ctor.arguments.map(n => source.slice(n.start,n.end)).join(', ');
   const replacement = `globalThis.__portholeSignalReplies.notification(${info.data},window.Notification,[${args}])`;
-  const initialization = `\n${MARKER}\ntry { globalThis.__portholeSignalReplies = require(${JSON.stringify(MODULE)}).install({window, getPreSendChecks:()=>${info.pre.id.name},lookupMessage:${lookup}}); } catch (_) { globalThis.__portholeSignalReplies = {notification:(_data,Constructor,args)=>Reflect.construct(Constructor,args)}; }\n`;
+  const initialization = `\n${MARKER}\ntry { globalThis.__portholeSignalReplies = require(${JSON.stringify(MODULE)}).install({window, getPreSendChecks:()=>${info.pre.id.name},lookupMessage:${lookup},features:${JSON.stringify(features)}}); } catch (_) { globalThis.__portholeSignalReplies = {notification:(_data,Constructor,args)=>Reflect.construct(Constructor,args)}; }\n`;
   // Reverse offset order: constructor replacement, then initialization in its common lexical scope.
   const patched = source.slice(0,info.ctor.start)+replacement+source.slice(info.ctor.end);
   const result = patched.slice(0,info.scope.body.start+1)+initialization+patched.slice(info.scope.body.start+1);
@@ -280,7 +330,7 @@ function patchArchive(file) {
     return false;
   }
 }
-module.exports={analyze,patchSource,readArchive,encodeArchive,patchArchive};
+module.exports={polishFeatures,analyze,patchSource,readArchive,encodeArchive,patchArchive};
 if(require.main===module) {
   const file=process.argv[2]??'/opt/Signal/resources/app.asar';
   const enabled=patchArchive(file);

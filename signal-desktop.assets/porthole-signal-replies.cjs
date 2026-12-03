@@ -3,6 +3,7 @@
 const {EventEmitter}=require('node:events');
 const {randomBytes}=require('node:crypto');
 const {spawn}=require('node:child_process');
+const {offeredActions,performAction}=require('./porthole-signal-actions.cjs');
 const CAPABILITY='porthole.notification-replies';
 const NAVIGATION='porthole.notification-navigation';
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -39,8 +40,8 @@ class BrokerTransport extends EventEmitter {
     this.child?.stdin?.end();this.emit('close');
   }
 }
-function createAdapter({window,getPreSendChecks,transport,lookupMessage=null}) {
-  let ready=false,navigationReady=false,alive=true,navigationGeneration=0;
+function createAdapter({window,getPreSendChecks,transport,lookupMessage=null,features={}}) {
+  let ready=false,navigationReady=false,actionsReady=false,alive=true,navigationGeneration=0;
   const notes=new Map(),navigationRequests=new Map();
   function currentProfile() {
     if(!alive||!navigationReady||typeof lookupMessage!=='function'||
@@ -158,10 +159,25 @@ function createAdapter({window,getPreSendChecks,transport,lookupMessage=null}) {
     finally{clearTimeout(focusTimer);}
     result(status);close(note);
   }
+  async function action(message) {
+    const note=notes.get(message.token);
+    const result=status=>transport.send({op:'action-result',token:message.token,status});
+    if(!note||note.closed||note.consumed||!note.actions?.filter((v,i)=>i%2===0).includes(message.action)){result('rejected');return;}
+    note.consumed=true;
+    const valid=()=>{
+      if(!alive||!actionsReady||note.closed||notes.get(note.token)!==note||currentProfile()!==note.target?.profile)return null;
+      const model=conversationFor(note.data);
+      return model&&offeredActions(features,model,window).filter((v,i)=>i%2===0).includes(message.action)?model:null;
+    };
+    let status='rejected';
+    try{status=await performAction({id:message.action,target:note.target,lookupMessage,valid,window});}catch{status='unknown';}
+    result(status);close(note);
+  }
   transport.on('message',message=>{
     if(!message||typeof message!=='object')return;
-    if(message.op==='ready'){ready=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes(CAPABILITY);navigationReady=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes(NAVIGATION);return;}
+    if(message.op==='ready'){actionsReady=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes('porthole.notification-actions');ready=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes(CAPABILITY);navigationReady=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes(NAVIGATION);return;}
     if(message.op==='navigate'){navigate(message);return;}
+    if(message.op==='action'&&typeof message.action==='string'){void action(message);return;}
     const note=notes.get(message.token);
     if(message.op==='reply'){void reply(message);return;}
     if(!note)return;
@@ -174,13 +190,15 @@ function createAdapter({window,getPreSendChecks,transport,lookupMessage=null}) {
     notification(data,Constructor,args) {
       const fallback=()=>Reflect.construct(Constructor,args);
       const navigationTarget=navigationTargetFor(data);
-      const canReply=ready&&!!conversationFor(data);
+      const model=conversationFor(data);
+      const canReply=ready&&!!model;
+      const actions=actionsReady&&navigationTarget&&model?offeredActions(features,model,window):[];
       if((!canReply&&!navigationTarget)||notes.size>=32||typeof args?.[0]!=='string'||typeof args?.[1]?.body!=='string')return fallback();
       const token=randomBytes(16).toString('hex');
-      const note={token,data:{type:data.type,conversationId:data.conversationId,messageId:data.messageId},closed:false,consumed:false,canReply,onclick:null,makeOriginal:fallback,fallback:null,
+      const note={token,data:{type:data.type,conversationId:data.conversationId,messageId:data.messageId},closed:false,consumed:false,canReply,actions,target:navigationTarget?decodeTarget(navigationTarget):null,onclick:null,makeOriginal:fallback,fallback:null,
         close(){close(this);}};
       notes.set(token,note);
-      if(!transport.send({op:'show',token,title:args[0],body:args[1].body,reply:canReply,...(navigationTarget?{navigationTarget}:{})})){
+      if(!transport.send({op:'show',token,title:args[0],body:args[1].body,reply:canReply,...(actions.length?{actions}:{}),...(navigationTarget?{navigationTarget}:{})})){
         notes.delete(token);note.closed=true;return fallback();
       }
       return note;
@@ -188,9 +206,9 @@ function createAdapter({window,getPreSendChecks,transport,lookupMessage=null}) {
     stop(){ready=false;navigationReady=false;alive=false;navigationGeneration++;for(const note of [...notes.values()])close(note);transport.close?.();}
   };
 }
-function install({window,getPreSendChecks,lookupMessage=null}) {
+function install({window,getPreSendChecks,lookupMessage=null,features={}}) {
   const transport=new BrokerTransport();
-  const adapter=createAdapter({window,getPreSendChecks,transport,lookupMessage});
+  const adapter=createAdapter({window,getPreSendChecks,transport,lookupMessage,features});
   transport.start();
   window.addEventListener?.('unload',()=>adapter.stop(),{once:true});
   return adapter;
