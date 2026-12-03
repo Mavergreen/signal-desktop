@@ -3,6 +3,7 @@
 const {EventEmitter}=require('node:events');
 const {randomBytes}=require('node:crypto');
 const {spawn}=require('node:child_process');
+const {notificationImage}=require('./porthole-signal-notification-image.cjs');
 const {createSendWatch,fileStore}=require('./porthole-signal-send-watch.cjs');
 const {offeredActions,performAction}=require('./porthole-signal-actions.cjs');
 const CAPABILITY='porthole.notification-replies';
@@ -42,7 +43,7 @@ class BrokerTransport extends EventEmitter {
   }
 }
 function createAdapter({window,getPreSendChecks,transport,lookupMessage=null,features={},watchStore=null,watchOptions={}}) {
-  let ready=false,navigationReady=false,actionsReady=false,alive=true,navigationGeneration=0;
+  let ready=false,navigationReady=false,actionsReady=false,imagesReady=false,alive=true,navigationGeneration=0;
   const notes=new Map(),navigationRequests=new Map(),failureAlerts=new Map();
   function failureAlert(record) {
     if(!ready||!alive||currentProfile()!==record.target.profile)return Promise.resolve(false);
@@ -190,7 +191,7 @@ function createAdapter({window,getPreSendChecks,transport,lookupMessage=null,fea
   }
   transport.on('message',message=>{
     if(!message||typeof message!=='object')return;
-    if(message.op==='ready'){actionsReady=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes('porthole.notification-actions');ready=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes(CAPABILITY);navigationReady=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes(NAVIGATION);return;}
+    if(message.op==='ready'){imagesReady=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes('porthole.notification-images');actionsReady=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes('porthole.notification-actions');ready=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes(CAPABILITY);navigationReady=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes(NAVIGATION);return;}
     if(message.op==='navigate'){navigate(message);return;}
     if(failureAlerts.has(message.token)&&['shown','error'].includes(message.op)){failureAlerts.get(message.token).finish(message.op==='shown');return;}
     if(message.op==='action'&&typeof message.action==='string'){void action(message);return;}
@@ -214,7 +215,13 @@ function createAdapter({window,getPreSendChecks,transport,lookupMessage=null,fea
       const note={token,data:{type:data.type,conversationId:data.conversationId,messageId:data.messageId},closed:false,consumed:false,canReply,actions,target:navigationTarget?decodeTarget(navigationTarget):null,onclick:null,makeOriginal:fallback,fallback:null,
         close(){close(this);}};
       notes.set(token,note);
-      if(!transport.send({op:'show',token,title:args[0],body:args[1].body,reply:canReply,...(actions.length?{actions}:{}),...(navigationTarget?{navigationTarget}:{})})){
+      const payload={op:'show',token,title:args[0],body:args[1].body,reply:canReply,...(actions.length?{actions}:{}),...(navigationTarget?{navigationTarget}:{})};
+      if(imagesReady&&args[1].icon) {
+        void notificationImage(window,args[1].icon).then(image=>{
+          if(!alive||note.closed||note.consumed||notes.get(token)!==note)return;
+          if(!transport.send({...payload,...(image?{image}:{})}))restore(note);
+        });
+      } else if(!transport.send(payload)) {
         notes.delete(token);note.closed=true;return fallback();
       }
       return note;
