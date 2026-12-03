@@ -3,14 +3,15 @@ const assert=require('node:assert/strict'),{EventEmitter}=require('node:events')
 const {notificationImage}=require('../../signal-desktop.assets/porthole-signal-notification-image.cjs');
 const {createAdapter}=require('../../signal-desktop.assets/porthole-signal-replies.cjs');
 const PNG='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=';
-function renderer({hang=false,big=false,output=PNG}={}) {
+function renderer({hang=false,big=false,output=PNG,mime='image/png'}={}) {
  const fetched=[],revoked=[];
  class Image {set src(v){if(v&&!hang){this.naturalWidth=big?100000:32;this.naturalHeight=32;queueMicrotask(()=>this.onload?.());}}}
- return {fetched,revoked,Image,AbortController,Blob,URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL:u=>revoked.push(u)},fetch:async url=>{fetched.push(url);return {ok:true,headers:{get:k=>k==='Content-Type'?'image/png':null},body:{getReader(){let sent=false;return {async read(){if(sent)return {done:true};sent=true;return {done:false,value:Buffer.from(PNG,'base64')};},cancel(){}};}}};},document:{createElement:()=>({width:0,height:0,getContext:()=>({drawImage(){}}),toDataURL:()=> 'data:image/png;base64,'+output})}};
+ return {fetched,revoked,Image,AbortController,Blob,URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL:u=>revoked.push(u)},fetch:async url=>{fetched.push(url);return {ok:true,headers:{get:k=>k==='Content-Type'?mime:null},body:{getReader(){let sent=false;return {async read(){if(sent)return {done:true};sent=true;return {done:false,value:Buffer.from(PNG,'base64')};},cancel(){}};}}};},document:{createElement:()=>({width:0,height:0,getContext:()=>({drawImage(){}}),toDataURL:()=> 'data:image/png;base64,'+output})}};
 }
 (async()=>{
  let w=renderer();for(const input of [null,'https://example.invalid/avatar','file:///private/avatar','data:image/svg+xml;base64,PHN2Zz4='])assert.equal(await notificationImage(w,input),null);assert.equal(w.fetched.length,0);
  assert.equal(await notificationImage(w,'attachment://v2/approved-avatar?size=100'),PNG);assert.equal(w.revoked.length,1);
+ assert.equal(await notificationImage(renderer({mime:'application/octet-stream'}),'attachment://v2/avatar?size=100'),PNG,'attachment response without MIME is sniffed from bounded bytes');
  assert.equal(await notificationImage(renderer({big:true}),'blob:approved'),null);
  assert.equal(await notificationImage(renderer({output:'A'.repeat(400000)}),'blob:approved'),null);
  assert.equal(await notificationImage(renderer({hang:true}),'blob:approved',{timeout:10}),null);

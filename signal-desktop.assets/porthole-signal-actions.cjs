@@ -23,7 +23,7 @@ async function performAction({id,target,lookupMessage,valid,window}) {
   });
   return done?'accepted':'rejected';
  }
- if(id==='archive') {await window.reduxStore.dispatch(window.reduxActions.conversations.onArchive(target.conversation));return 'accepted';}
+ if(id==='archive') {await window.reduxActions.conversations.onArchive(target.conversation);return 'accepted';}
  if(Object.hasOwn(DURATIONS,id)){await model.setMuteExpiration(Date.now()+DURATIONS[id]);return 'accepted';}
  return 'rejected';
 }

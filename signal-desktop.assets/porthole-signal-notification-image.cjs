@@ -23,13 +23,21 @@ function notificationImage(window,source,{timeout=500}={}) {
    try {
     const response=await window.fetch(source,{signal:controller.signal,redirect:'error'});
     if(settled)return;
-    const mime=response.headers.get('Content-Type')?.split(';')[0].toLowerCase();
+    let mime;
     const length=Number(response.headers.get('Content-Length')||0);
-    if(!response.ok||!['image/png','image/jpeg','image/webp','image/gif'].includes(mime)||!Number.isFinite(length)||length>2*1024*1024||!response.body?.getReader){finish(null);return;}
+    if(!response.ok||!Number.isFinite(length)||length>2*1024*1024||!response.body?.getReader){finish(null);return;}
     reader=response.body.getReader();const chunks=[];let size=0;
     while(!settled){const part=await reader.read();if(settled)return;if(part.done)break;size+=part.value.byteLength;if(size>2*1024*1024){finish(null);return;}chunks.push(part.value);}
     if(settled)return;
-    objectURL=window.URL.createObjectURL(new window.Blob(chunks,{type:mime}));image=new window.Image();
+    const bytes=Buffer.concat(chunks.map(chunk=>Buffer.from(chunk)));
+    if(bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) {
+      mime='image/png';
+      if(bytes.length<24||bytes.readUInt32BE(16)>4096||bytes.readUInt32BE(20)>4096){finish(null);return;}
+    } else if(bytes[0]===255&&bytes[1]===216&&bytes[2]===255)mime='image/jpeg';
+    else if(['GIF87a','GIF89a'].includes(bytes.subarray(0,6).toString('ascii')))mime='image/gif';
+    else if(bytes.subarray(0,4).toString('ascii')==='RIFF'&&bytes.subarray(8,12).toString('ascii')==='WEBP')mime='image/webp';
+    else {finish(null);return;}
+    objectURL=window.URL.createObjectURL(new window.Blob([bytes],{type:mime}));image=new window.Image();
     image.onerror=()=>finish(null);
     image.onload=()=>{
      try{
