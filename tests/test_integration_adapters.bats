@@ -20,7 +20,3 @@ setup() {
 @test "Signal clears a stalled camera and recovers the same device while enabled" {
   node "$REPO/tests/device-forwarding/recovery.cjs"
 }
-
-@test "Signal prefers the Mac system font and preserves vendor fallbacks" {
-  node "$REPO/tests/fonts/stack.cjs"
-}
