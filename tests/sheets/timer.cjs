@@ -23,6 +23,15 @@ assert.deepEqual(timerFormReply({outcome:'accepted', action_id:'set', values:{un
 assert.deepEqual(timerFormReply({outcome:'cancelled'}), {response:1});
 assert.deepEqual(timerFormReply({outcome:'unavailable'}), {response:2});
 assert.deepEqual(timerFormReply({outcome:'unknown'}), {response:1});
+const {patchMain} = require('../../signal-desktop.assets/patch-signal-sheet.cjs');
+const upstream = '"use strict";\nmain();';
+const injected = patchMain(upstream);
+assert(injected.startsWith('"use strict";'));
+assert(injected.includes('/usr/local/lib/porthole-native-ui/electron.cjs'));
+assert.equal(patchMain(injected), injected);
+const previouslyPatched = patchMain('"use strict";\n/* porthole-signal-sheet:1 */\nmain();');
+assert(previouslyPatched.includes('/* porthole-electron-ui:1 */'));
+assert.equal(previouslyPatched.match(/porthole-signal-sheet:1/g).length, 1);
 console.log('PASS native timer choices use Signal ranges, preserve the initial value, and validate Set');
 
 const {createTimerSheet} = require('../../signal-desktop.assets/porthole-signal-sheet.cjs');

@@ -5,6 +5,8 @@ const {literalText, patchArchive, property, walk} = require('./patch-signal-repl
 const MODULE = '/usr/local/share/porthole/preset-assets/porthole-signal-sheet.cjs';
 const MARKER = '/* porthole-signal-sheet:1 */';
 const HOOK = '__portholeTimerSheet';
+const ELECTRON_ADAPTER = '/usr/local/lib/porthole-native-ui/electron.cjs';
+const ELECTRON_MARKER = '/* porthole-electron-ui:1 */';
 
 const parse = source => acorn.parse(source, {ecmaVersion: 'latest', allowReturnOutsideFunction: true});
 const callee = call => call.callee?.type === 'SequenceExpression' ? call.callee.expressions.at(-1) : call.callee;
@@ -47,8 +49,12 @@ function patchPreload(source) {
 }
 
 function patchMain(source) {
-  if (source.includes(MARKER)) return source;
-  const added = `\n${MARKER}\ntry{require(${JSON.stringify(MODULE)}).installMain(require("electron"))}catch{}\n`;
+  let added = '\n';
+  if (!source.includes(MARKER))
+    added += `${MARKER}\ntry{require(${JSON.stringify(MODULE)}).installMain(require("electron"))}catch{}\n`;
+  if (!source.includes(ELECTRON_MARKER))
+    added += `${ELECTRON_MARKER}\ntry{require(${JSON.stringify(ELECTRON_ADAPTER)}).install(require("electron"))}catch{}\n`;
+  if (added === '\n') return source;
   // Keep the original directive prologue.
   const directives = parse(source).body.filter((node, index, body) => node.directive && body.slice(0, index).every(before => before.directive));
   const after = directives.at(-1)?.end ?? 0;
