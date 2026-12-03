@@ -3,6 +3,7 @@
 const {EventEmitter}=require('node:events');
 const {randomBytes}=require('node:crypto');
 const {spawn}=require('node:child_process');
+const {createSendWatch,fileStore}=require('./porthole-signal-send-watch.cjs');
 const {offeredActions,performAction}=require('./porthole-signal-actions.cjs');
 const CAPABILITY='porthole.notification-replies';
 const NAVIGATION='porthole.notification-navigation';
@@ -40,9 +41,19 @@ class BrokerTransport extends EventEmitter {
     this.child?.stdin?.end();this.emit('close');
   }
 }
-function createAdapter({window,getPreSendChecks,transport,lookupMessage=null,features={}}) {
+function createAdapter({window,getPreSendChecks,transport,lookupMessage=null,features={},watchStore=null,watchOptions={}}) {
   let ready=false,navigationReady=false,actionsReady=false,alive=true,navigationGeneration=0;
-  const notes=new Map(),navigationRequests=new Map();
+  const notes=new Map(),navigationRequests=new Map(),failureAlerts=new Map();
+  function failureAlert(record) {
+    if(!ready||!alive||currentProfile()!==record.target.profile)return Promise.resolve(false);
+    const token=randomBytes(16).toString('hex');
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>{failureAlerts.delete(token);resolve(false);},10000);timer.unref?.();
+      failureAlerts.set(token,{finish:shown=>{clearTimeout(timer);failureAlerts.delete(token);resolve(shown);}});
+      if(!transport.send({op:'show',token,title:'Signal',body:record.body,reply:false,navigationTarget:JSON.stringify(record.target)}))failureAlerts.get(token)?.finish(false);
+    });
+  }
+  const sendWatch=features.sendState&&typeof lookupMessage==='function'&&watchStore?createSendWatch({lookupMessage,currentProfile,notify:failureAlert,store:watchStore,...watchOptions}):null;
   function currentProfile() {
     if(!alive||!navigationReady||typeof lookupMessage!=='function'||
       typeof window.reduxStore?.dispatch!=='function'||typeof window.reduxActions?.conversations?.showConversation!=='function'||typeof window.Events?.showConversationViaNotification!=='function'||
@@ -142,18 +153,22 @@ function createAdapter({window,getPreSendChecks,transport,lookupMessage=null,fea
     if(!note||!note.canReply||note.closed||note.consumed||typeof message.request!=='string'||!validText(message.text)){result('rejected');return;}
     note.consumed=true;let status='rejected',enqueueStarted=false,callbackRan=false,focusTimer;
     try {
-      if(!conversationFor(note.data)){result(status);close(note);return;}
+      if(!conversationFor(note.data)||(note.target&&currentProfile()!==note.target.profile)){result(status);close(note);return;}
       // Normal checks can display an identity-verification prompt. Bring Signal up
       // only when those checks remain pending, not for an ordinary background reply.
       focusTimer=setTimeout(()=>{if(ready&&!note.closed&&notes.get(note.token)===note)try{window.IPC?.showWindow?.();}catch{}},1000);
       await getPreSendChecks()(note.data.conversationId,{message:message.text,draftAttachments:[]},
         window.reduxStore.dispatch,async()=>{
           if(callbackRan)return;callbackRan=true;clearTimeout(focusTimer);
-          if(!ready||note.closed||notes.get(note.token)!==note)return;
+          if(!ready||note.closed||notes.get(note.token)!==note||(note.target&&currentProfile()!==note.target.profile))return;
           const model=conversationFor(note.data);if(!model)return;
           enqueueStarted=true;
           const queued=await model.enqueueMessageForSend({body:message.text,attachments:[]},{dontClearDraft:true});
           status=queued&&typeof queued.id==='string'&&queued.id?'accepted':'unknown';
+          if(status==='accepted'&&sendWatch) {
+            const target=note.target&&currentProfile()===note.target.profile?navigationTargetFor({type:'Message',conversationId:note.data.conversationId,messageId:queued.id}):null;
+            if(target)sendWatch.track(queued,decodeTarget(target));
+          }
         });
     }catch{status=enqueueStarted?'unknown':'rejected';}
     finally{clearTimeout(focusTimer);}
@@ -177,6 +192,7 @@ function createAdapter({window,getPreSendChecks,transport,lookupMessage=null,fea
     if(!message||typeof message!=='object')return;
     if(message.op==='ready'){actionsReady=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes('porthole.notification-actions');ready=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes(CAPABILITY);navigationReady=alive&&Array.isArray(message.capabilities)&&message.capabilities.includes(NAVIGATION);return;}
     if(message.op==='navigate'){navigate(message);return;}
+    if(failureAlerts.has(message.token)&&['shown','error'].includes(message.op)){failureAlerts.get(message.token).finish(message.op==='shown');return;}
     if(message.op==='action'&&typeof message.action==='string'){void action(message);return;}
     const note=notes.get(message.token);
     if(message.op==='reply'){void reply(message);return;}
@@ -185,7 +201,7 @@ function createAdapter({window,getPreSendChecks,transport,lookupMessage=null,fea
     else if(message.op==='closed'){note.closed=true;notes.delete(note.token);}
     else if(message.op==='error'){restore(note);transport.send({op:'close',token:note.token});}
   });
-  transport.on('close',()=>{ready=false;navigationReady=false;alive=false;navigationGeneration++;for(const note of [...notes.values()])restore(note);notes.clear();});
+  transport.on('close',()=>{sendWatch?.stop();for(const alert of [...failureAlerts.values()])alert.finish(false);ready=false;navigationReady=false;alive=false;navigationGeneration++;for(const note of [...notes.values()])restore(note);notes.clear();});
   return {
     notification(data,Constructor,args) {
       const fallback=()=>Reflect.construct(Constructor,args);
@@ -203,12 +219,14 @@ function createAdapter({window,getPreSendChecks,transport,lookupMessage=null,fea
       }
       return note;
     },
-    stop(){ready=false;navigationReady=false;alive=false;navigationGeneration++;for(const note of [...notes.values()])close(note);transport.close?.();}
+    stop(){sendWatch?.stop();for(const alert of [...failureAlerts.values()])alert.finish(false);ready=false;navigationReady=false;alive=false;navigationGeneration++;for(const note of [...notes.values()])close(note);transport.close?.();}
   };
 }
 function install({window,getPreSendChecks,lookupMessage=null,features={}}) {
   const transport=new BrokerTransport();
-  const adapter=createAdapter({window,getPreSendChecks,transport,lookupMessage,features});
+  let watchStore=null;
+  try{const directory=window.SignalContext?.getPath?.('userData');if(typeof directory==='string'&&directory.startsWith('/'))watchStore=fileStore(directory);}catch{}
+  const adapter=createAdapter({window,getPreSendChecks,transport,lookupMessage,features,watchStore});
   transport.start();
   window.addEventListener?.('unload',()=>adapter.stop(),{once:true});
   return adapter;
