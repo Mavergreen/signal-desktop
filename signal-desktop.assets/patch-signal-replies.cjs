@@ -244,6 +244,39 @@ function polishFeatures(source,parsed=null) {
  return result;
 }
 
+function ordinaryHooks(source,parsed=null) {
+ let tree=parsed;try{tree??=acorn.parse(source,{ecmaVersion:'latest',sourceType:'script',allowReturnOutsideFunction:true});}catch{return null;}
+ const producers=[],forwards=[];
+ const prop=(object,name)=>object.properties.find(p=>key(p)===name)?.value;
+ walk(tree,(node,parents)=>{
+  if(node.type!=='CallExpression'||node.arguments.length!==1||node.arguments[0].type!=='ObjectExpression')return;
+  const object=node.arguments[0],method=property(node.callee);
+  if(method==='add'&&['senderTitle','conversationId','iconUrl','isExpiringMessage','messageId','reaction','pollVote','sentAt','type'].every(k=>prop(object,k))) {
+   const fn=[...parents].reverse().find(n=>n.type==='FunctionDeclaration');
+   const event=fn?.async&&fn.params.length===1&&fn.params[0].type==='Identifier'?fn.params[0].name:null;
+   const guard=kind=>contains(fn,n=>n.type==='BinaryExpression'&&n.operator==='==='&&n.left.type==='MemberExpression'&&n.left.object.name===event&&property(n.left)==='kind'&&literalText(n.right)===kind);
+   if(event&&['normalMessage','deliveryIssue','pollTerminate'].every(guard)&&contains(fn,n=>n.type==='CallExpression'&&property(n.callee)==='getAvatarOrIdenticon'))producers.push({object,value:`${event}.kind`});
+  }
+  if(method==='rawNotify'&&['messageId','reaction','pollVote','title','body'].every(k=>prop(object,k))) {
+   const message=prop(object,'messageId'),data=message?.type==='MemberExpression'&&property(message)==='messageId'&&message.object.type==='Identifier'?message.object.name:null;
+   const fn=[...parents].reverse().find(n=>n.type==='MethodDefinition');
+   if(data&&['reaction','pollVote'].every(k=>prop(object,k)?.type==='MemberExpression'&&prop(object,k).object.name===data&&property(prop(object,k))===k)&&fn&&contains(fn,n=>n.type==='Property'&&key(n)==='notificationData'&&n.value.name===data))forwards.push({object,value:`${data}._portholeKind`});
+  }
+ });
+ if(producers.length!==1||forwards.length!==1)return null;
+ const edits=[];
+ for(const hook of [producers[0],forwards[0]]) {
+  const existing=prop(hook.object,'_portholeKind');
+  if(existing) {if(source.slice(existing.start,existing.end)!==hook.value)return null;}
+  else edits.push({start:hook.object.end-1,end:hook.object.end-1,text:`,_portholeKind:${hook.value}`});
+ }
+ return edits;
+}
+function applyEdits(source,edits) {
+ for(const edit of edits.sort((a,b)=>b.start-a.start))source=source.slice(0,edit.start)+edit.text+source.slice(edit.end);
+ return source;
+}
+
 function patchSource(source) {
   if (source.includes(MARKER)) {
     let tree;try{tree=acorn.parse(source,{ecmaVersion:'latest',sourceType:'script',allowReturnOutsideFunction:true});}catch{throw Error('Unsupported existing adapter syntax');}
@@ -262,18 +295,22 @@ function patchSource(source) {
       lookup.body.arguments.length===1&&lookup.body.arguments[0].name===lookup.params[0].name:
       lookup?.type==='Literal'&&lookup.value===null;
     if(!valid)throw Error('Unsupported or incomplete existing navigation hook');
-    return source;
+    const hooks=ordinaryHooks(source,tree),features={...polishFeatures(source,tree),ordinary:hooks!==null};
+    const feature=options.properties.find(p=>key(p)==='features');
+    const edits=hooks??[];
+    if(feature)edits.push({start:feature.value.start,end:feature.value.end,text:JSON.stringify(features)});
+    else edits.push({start:options.end-1,end:options.end-1,text:`,features:${JSON.stringify(features)}`});
+    return applyEdits(source,edits);
   }
   const info = analyze(source);
   const reader = navigationReader(info.tree, info.scope);
   const lookup = reader ? `id=>${reader}.getMessageById(id)` : 'null';
-  const features=polishFeatures(source,info.tree);
+  const hooks=ordinaryHooks(source,info.tree),features={...polishFeatures(source,info.tree),ordinary:hooks!==null};
   const args = info.ctor.arguments.map(n => source.slice(n.start,n.end)).join(', ');
   const replacement = `globalThis.__portholeSignalReplies.notification(${info.data},window.Notification,[${args}])`;
   const initialization = `\n${MARKER}\ntry { globalThis.__portholeSignalReplies = require(${JSON.stringify(MODULE)}).install({window, getPreSendChecks:()=>${info.pre.id.name},lookupMessage:${lookup},features:${JSON.stringify(features)}}); } catch (_) { globalThis.__portholeSignalReplies = {notification:(_data,Constructor,args)=>Reflect.construct(Constructor,args)}; }\n`;
-  // Reverse offset order: constructor replacement, then initialization in its common lexical scope.
-  const patched = source.slice(0,info.ctor.start)+replacement+source.slice(info.ctor.end);
-  const result = patched.slice(0,info.scope.body.start+1)+initialization+patched.slice(info.scope.body.start+1);
+  const result=applyEdits(source,[...(hooks??[]),{start:info.ctor.start,end:info.ctor.end,text:replacement},
+    {start:info.scope.body.start+1,end:info.scope.body.start+1,text:initialization}]);
   acorn.parse(result,{ecmaVersion:'latest', sourceType:'script', allowReturnOutsideFunction:true});
   return result;
 }
@@ -330,7 +367,7 @@ function patchArchive(file) {
     return false;
   }
 }
-module.exports={polishFeatures,analyze,patchSource,readArchive,encodeArchive,patchArchive};
+module.exports={ordinaryHooks,polishFeatures,analyze,patchSource,readArchive,encodeArchive,patchArchive};
 if(require.main===module) {
   const file=process.argv[2]??'/opt/Signal/resources/app.asar';
   const enabled=patchArchive(file);

@@ -23,6 +23,8 @@ try {
   const entry=after.get(name),bytes=changed.content.subarray(Number(entry.offset),Number(entry.offset)+entry.size);
   if(name==='bundles/preload/main.js') {
    assert(bytes.includes(Buffer.from('getPreSendChecks:()=>')));
+   assert(bytes.includes(Buffer.from('features:{"read":true,"archive":true,"mute":true,"sendState":true,"ordinary":true}')));
+   assert.equal((bytes.toString().match(/_portholeKind:/g)||[]).length,2);
    if(entry.integrity) assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'),entry.integrity.hash);
   }else assert.deepEqual(bytes,original.content.subarray(Number(item.offset),Number(item.offset)+item.size),name+' unchanged');
  }

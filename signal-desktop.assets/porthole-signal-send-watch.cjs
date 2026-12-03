@@ -31,7 +31,7 @@ function createSendWatch({lookupMessage,currentProfile,notify,store,clock=Date.n
   const statuses=entries.map(([,value])=>value?.status);
   if(statuses.some(s=>!['Failed','Pending','Sent','Delivered','Read','Viewed','Skipped'].includes(s)))return null;
   const failed=statuses.includes('Failed');
-  if(failed)return statuses.some(s=>['Sent','Delivered','Read','Viewed'].includes(s))?'partial':'failed';
+  if(failed)return statuses.some(s=>['Pending','Sent','Delivered','Read','Viewed'].includes(s))?'partial':'failed';
   return statuses.includes('Pending')?'pending':'sent';
  }
  async function check() {

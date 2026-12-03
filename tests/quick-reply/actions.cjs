@@ -7,7 +7,7 @@ function env({lookup,features={read:true,archive:true,mute:true}}={}) {
  const calls=[],transport=new EventEmitter();transport.sent=[];transport.send=m=>(transport.sent.push(m),true);
  const state={profile:P};const model={getAccepted:()=>true,isBlocked:()=>false,enqueueMessageForSend:async()=>({id:M}),markRead:async(...a)=>calls.push(['read',...a]),queueJob:async(name,fn)=>fn(),setMarkedUnread:v=>calls.push(['unread',v]),setMuteExpiration:v=>calls.push(['mute',v])};
  const window={ConversationController:{get:id=>id===C?model:null,getOurConversationId:()=>state.profile},reduxStore:{dispatch:a=>{if(!a)throw Error('bound action already dispatched');calls.push(['dispatch',a]);}},reduxActions:{conversations:{showConversation(){},onArchive:id=>{calls.push(['archive',id]);}}},IPC:{showWindow(){}},Events:{showConversationViaNotification(){}}};
- const adapter=createAdapter({window,transport,features,lookupMessage:lookup??(async id=>({id,conversationId:C,received_at:123})),getPreSendChecks:()=>async()=>{}});
+ const adapter=createAdapter({window,transport,features,lookupMessage:lookup??(async id=>({id,conversationId:C,type:'incoming',received_at:123})),getPreSendChecks:()=>async()=>{}});
  transport.emit('message',{op:'ready',capabilities:['porthole.notification-replies','porthole.notification-navigation','porthole.notification-actions']});
  class Original{}
  const note=adapter.notification({type:'Message',conversationId:C,messageId:M},Original,['Filtered title',{body:'Filtered body'}]);
@@ -18,7 +18,7 @@ function env({lookup,features={read:true,archive:true,mute:true}}={}) {
 (async()=>{
  let e=env();assert.deepEqual(e.shown.actions,['mark-read','Mark as Read','archive','Archive','mute-1h','Mute for 1 Hour','mute-8h','Mute for 8 Hours','mute-1d','Mute for 1 Day']);
  e.act('mark-read');e.act('mark-read');await tick();assert.equal(e.calls.filter(c=>c[0]==='read').length,1);
- assert.deepEqual(e.calls.find(c=>c[0]==='read'),['read',{id:M,conversationId:C,received_at:123},{sendReadReceipts:true}]);
+ assert.deepEqual(e.calls.find(c=>c[0]==='read'),['read',{id:M,conversationId:C,type:'incoming',received_at:123},{sendReadReceipts:true}]);
  assert(e.transport.sent.some(m=>m.op==='action-result'&&m.status==='accepted'));
  e=env();e.act('archive');await tick();assert.deepEqual(e.calls,[['archive',C]]);assert(e.transport.sent.some(m=>m.op==='action-result'&&m.status==='accepted'));
  e=env();const now=Date.now();e.act('mute-8h');await tick();assert(e.calls[0][1]>=now+8*3600000&&e.calls[0][1]<=Date.now()+8*3600000);

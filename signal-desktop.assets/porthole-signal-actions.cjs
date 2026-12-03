@@ -8,17 +8,18 @@ function offeredActions(features,model,window) {
  if(features.mute&&typeof model.setMuteExpiration==='function')actions.push('mute-1h','Mute for 1 Hour','mute-8h','Mute for 8 Hours','mute-1d','Mute for 1 Day');
  return actions;
 }
-async function performAction({id,target,lookupMessage,valid,window}) {
+async function performAction({id,target,lookupMessage,valid,validAfterRead=valid,window}) {
  if(!valid())return 'rejected';
  const attributes=await lookupMessage(target.message);
  const model=valid();
- if(!model||attributes?.id!==target.message||attributes.conversationId!==target.conversation)return 'rejected';
+ if(!model||attributes?.id!==target.message||attributes.conversationId!==target.conversation||attributes.type!=='incoming'||attributes.storyId!=null||attributes.pollTerminate!=null||attributes.pollVote!=null||attributes.reaction!=null||attributes.deletedForEveryone||attributes.isErased)return 'rejected';
  if(id==='mark-read') {
   if(!Number.isSafeInteger(attributes.received_at)||attributes.received_at<=0)return 'rejected';
   let done=false;
   await model.queueJob('portholeMarkRead',async()=>{
    if(valid()!==model)return;
    await model.markRead(attributes,{sendReadReceipts:true});
+   if(validAfterRead()!==model)return;
    model.setMarkedUnread(false);done=true;
   });
   return done?'accepted':'rejected';

@@ -62,6 +62,7 @@ for (const bad of [original.replace('dontClearDraft', 'clearEverything'), origin
   assert.throws(() => patcher.patchSource(bad), /unsupported|ambiguous/i);
 }
 assert.equal(patcher.patchSource(result), result, 'already patched is idempotent');
+assert.equal(patcher.patchSource(result.replace(/,features:\{[^}]+\}/,'')),result,'recognized previous bootstrap gains current feature gates');
 assert.throws(()=>patcher.patchSource(result.replace(',lookupMessage:id=>reader.getMessageById(id)','')),/unsupported/i,'older same-marker bootstrap cannot claim navigation support');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'signal-features-'));
 try {
