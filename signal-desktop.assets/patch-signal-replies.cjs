@@ -329,15 +329,15 @@ function encodeArchive(header, content) {
   json.copy(buffer,16);
   return Buffer.concat([buffer,content]);
 }
-function patchArchive(file) {
+function patchArchive(file, transform = patchSource, entryPath = ['bundles', 'preload', 'main.js']) {
   let temp;
   try {
     const original = fs.readFileSync(file), {header,content} = readArchive(original);
-    const preload = header.files?.bundles?.files?.preload?.files?.['main.js'];
+    const preload = entryPath.reduce((entry, name) => entry?.files?.[name], header);
     if (!preload || preload.unpacked || preload.link) throw Error('Unsupported Signal preload layout');
     const offset = Number(preload.offset), size=preload.size;
     if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset<0 || size<0 || offset+size>content.length) throw Error('Unsupported Signal preload range');
-    const source=content.subarray(offset,offset+size).toString('utf8'), replacement=Buffer.from(patchSource(source));
+    const source=content.subarray(offset,offset+size).toString('utf8'), replacement=Buffer.from(transform(source));
     if (replacement.equals(content.subarray(offset,offset+size))) return true;
     const delta=replacement.length-size;
     function adjust(entry) {
@@ -367,7 +367,7 @@ function patchArchive(file) {
     return false;
   }
 }
-module.exports={ordinaryHooks,polishFeatures,analyze,patchSource,readArchive,encodeArchive,patchArchive};
+module.exports={walk,property,literalText,ordinaryHooks,polishFeatures,analyze,patchSource,readArchive,encodeArchive,patchArchive};
 if(require.main===module) {
   const file=process.argv[2]??'/opt/Signal/resources/app.asar';
   const enabled=patchArchive(file);
