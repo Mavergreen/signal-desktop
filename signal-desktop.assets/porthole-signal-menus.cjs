@@ -19,11 +19,20 @@ function accelerator(value) {
   return undefined;
 }
 
-function createMenuBridge({listen = net.createServer, socketPath = SOCKET} = {}) {
+function createMenuBridge({listen = net.createServer, socketPath = SOCKET,
+  settingsPresented = (window, presented) => globalThis.__portholePreferences?.ready(window, presented)} = {}) {
   let client, source, server, timer, releaseWindow;
   let revision = 0, nextID = 0, published, acknowledged;
-  let ids = new WeakMap();
+  const ids = new WeakMap();
+  let settingsWindow;
+  function presentSettings(window) {
+    if (window === settingsWindow) return;
+    if (settingsWindow) settingsPresented(settingsWindow, false);
+    settingsWindow = window;
+    if (window) settingsPresented(window, true);
+  }
   function restore() {
+    presentSettings(undefined);
     if (releaseWindow) releaseWindow();
     releaseWindow = undefined;
   }
@@ -57,7 +66,7 @@ function createMenuBridge({listen = net.createServer, socketPath = SOCKET} = {})
         role === 'togglefullscreen' ? 'fullscreen' : undefined;
       const enabled = item.enabled !== false;
       const visible = item.visible !== false;
-      lookup.set(id, {item, enabled, visible});
+      lookup.set(id, {item, slot, enabled, visible});
       const children = item.submenu?.items.map(child => node(child, depth + 1, slot)).filter(Boolean);
       if (children) {
         for (let i = children.length - 1; i >= 0; i--) {
@@ -109,6 +118,8 @@ function createMenuBridge({listen = net.createServer, socketPath = SOCKET} = {})
       const firstPresentation = !releaseWindow;
       acknowledged = published.revision;
       hide();
+      presentSettings([...published.lookup.values()].some(record =>
+        record.slot === 'settings' && record.enabled && record.visible) ? published.window : undefined);
       if (firstPresentation) console.info('Porthole: native menu presented');
     } else if (message.t === 'invoke' && acknowledged === published.revision) {
       const record = published.lookup.get(message.id);

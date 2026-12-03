@@ -20,7 +20,7 @@ teardown() { rm -rf "$WORK"; }
   command -v pkgutil >/dev/null || skip 'pkg payload inspection requires macOS'
   pkgutil --expand "$WORK/out.pkg" "$WORK/pkg"
   files=$(lsbom -s "$WORK/pkg/mavericks-signal-desktop-component.pkg/Bom")
-  for item in porthole-signal-replies.cjs patch-signal-replies.cjs vendor/acorn.cjs vendor/acorn-LICENSE; do
+  for item in porthole-signal-replies.cjs patch-signal-replies.cjs patch-signal-preferences.cjs porthole-signal-preferences.cjs vendor/acorn.cjs vendor/acorn-LICENSE; do
     [[ "$files" == *"presets/signal-desktop.assets/$item"* ]] || { echo "missing asset: $item"; return 1; }
   done
 }
@@ -29,6 +29,7 @@ teardown() { rm -rf "$WORK"; }
   file="$WORK/apps/Linux Signal Desktop.app/Contents/Resources/signal-desktop/Dockerfile"
   grep -q 'COPY preset-assets/' "$file"
   grep -q 'RUN node /usr/local/share/porthole/preset-assets/patch-signal-replies.cjs' "$file"
+  grep -q '&& node /usr/local/share/porthole/preset-assets/patch-signal-preferences.cjs' "$file"
 }
 
 @test "Signal notification targets survive restart without crossing profiles" {

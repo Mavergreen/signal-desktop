@@ -27,7 +27,11 @@ async function waitFor(predicate) {
 (async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'porthole-menu-'));
   const socketPath = path.join(directory, 'menu.sock');
-  const bridge = createMenuBridge({socketPath});
+  const settingsStates = [];
+  const bridge = createMenuBridge({socketPath, settingsPresented: (target, enabled) => {
+    assert.equal(target, window);
+    settingsStates.push(enabled);
+  }});
   let visible = true;
   let clicks = 0;
   const window = {
@@ -64,6 +68,7 @@ async function waitFor(predicate) {
     send({t:'hello', v:1});
     const first = await waitFor(() => packets[0]);
     assert.equal(visible, true);
+    assert.deepEqual(settingsStates, []);
     assert.deepEqual(first.root.map(menu => menu.slot), ['file','edit','help']);
     assert.equal(first.root[0].children.length, 1);
     const item = first.root[2].children[0];
@@ -71,6 +76,7 @@ async function waitFor(predicate) {
     send({t:'invoke', id:item.id, revision:first.revision});
     send({t:'presented', revision:first.revision});
     await waitFor(() => !visible);
+    assert.deepEqual(settingsStates, [true]);
     assert.equal(clicks, 0);
     send({t:'invoke', id:item.id, revision:first.revision});
     await waitFor(() => clicks === 1);
@@ -81,6 +87,7 @@ async function waitFor(predicate) {
     send({t:'invoke', id:item.id, revision:next.revision});
     connection.end();
     await waitFor(() => visible);
+    assert.deepEqual(settingsStates, [true, false]);
     assert.equal(window.autoHideMenuBar, true);
     assert.equal(clicks, 1);
     console.log('PASS menu patch guard, localized placement, live state, stale invocation and disconnect restore');
