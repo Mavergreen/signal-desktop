@@ -16,3 +16,7 @@ setup() {
 @test "Signal routes Settings to one reusable Preferences window" {
   node "$REPO/tests/preferences/navigation.cjs"
 }
+
+@test "Signal clears a stalled camera and recovers the same device while enabled" {
+  node "$REPO/tests/device-forwarding/recovery.cjs"
+}

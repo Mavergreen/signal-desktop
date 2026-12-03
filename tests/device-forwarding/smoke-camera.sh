@@ -9,6 +9,7 @@ image="${1:-mavericks-signal-desktop:latest}"
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/signal-camera-smoke.XXXXXX")
 trap 'rm -rf "$fixture"' EXIT
 cp "$test_dir/camera-main.js" "$test_dir/camera-feed.py" "$fixture/"
+cp "$signal_root/signal-desktop.assets/porthole-signal-camera.cjs" "$fixture/"
 cp "$engine"/base/porthole_camera_*.py "$engine"/base/porthole_device_*.py "$fixture/"
 cp -R "$engine/base/camera" "$fixture/"
 node - "$signal_root" "$fixture" <<'JS'
