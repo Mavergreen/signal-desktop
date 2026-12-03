@@ -20,3 +20,7 @@ setup() {
 @test "Signal clears a stalled camera and recovers the same device while enabled" {
   node "$REPO/tests/device-forwarding/recovery.cjs"
 }
+
+@test "Signal forwards the native timer choices using its existing ranges" {
+  node "$REPO/tests/sheets/timer.cjs"
+}
