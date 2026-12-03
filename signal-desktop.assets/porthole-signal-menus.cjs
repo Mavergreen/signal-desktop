@@ -53,7 +53,8 @@ function createMenuBridge({listen = net.createServer, socketPath = SOCKET} = {})
       if (STANDARD_ROLES.has(role)) return null;
       const slot = !depth ? source.slots[item.label] :
         parent === 'help' && item.label === source.about ? 'about' :
-        parent === 'file' && item.label === source.settings ? 'settings' : undefined;
+        parent === 'file' && item.label === source.settings ? 'settings' :
+        role === 'togglefullscreen' ? 'fullscreen' : undefined;
       const enabled = item.enabled !== false;
       const visible = item.visible !== false;
       lookup.set(id, {item, enabled, visible});
@@ -104,8 +105,11 @@ function createMenuBridge({listen = net.createServer, socketPath = SOCKET} = {})
     }
     if (!published || message?.revision !== published.revision) return;
     if (message.t === 'presented') {
+      if (source.getWindow() !== published.window || published.window.isDestroyed()) return;
+      const firstPresentation = !releaseWindow;
       acknowledged = published.revision;
       hide();
+      if (firstPresentation) console.info('Porthole: native menu presented');
     } else if (message.t === 'invoke' && acknowledged === published.revision) {
       const record = published.lookup.get(message.id);
       const window = source.getWindow();
