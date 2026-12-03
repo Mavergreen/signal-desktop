@@ -21,13 +21,20 @@ function notificationImage(window,source,{timeout=500}={}) {
   const timer=setTimeout(()=>finish(null),Math.max(1,Math.min(500,timeout)));
   void (async()=>{
    try {
-    const response=await window.fetch(source,{signal:controller.signal,redirect:'error'});
-    if(settled)return;
-    let mime;
-    const length=Number(response.headers.get('Content-Length')||0);
-    if(!response.ok||!Number.isFinite(length)||length>2*1024*1024||!response.body?.getReader){finish(null);return;}
-    reader=response.body.getReader();const chunks=[];let size=0;
-    while(!settled){const part=await reader.read();if(settled)return;if(part.done)break;size+=part.value.byteLength;if(size>2*1024*1024){finish(null);return;}chunks.push(part.value);}
+    const chunks=[];let size=0,mime;
+    if(source.startsWith('data:')) {
+      const encoded=source.slice(source.indexOf(',')+1);
+      if(!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)||encoded.length%4!==0){finish(null);return;}
+      const bytes=Buffer.from(encoded,'base64');
+      if(bytes.length>2*1024*1024){finish(null);return;}chunks.push(bytes);
+    } else {
+      const response=await window.fetch(source,{signal:controller.signal,redirect:'error'});
+      if(settled)return;
+      const length=Number(response.headers.get('Content-Length')||0);
+      if(!response.ok||!Number.isFinite(length)||length>2*1024*1024||!response.body?.getReader){finish(null);return;}
+      reader=response.body.getReader();
+      while(!settled){const part=await reader.read();if(settled)return;if(part.done)break;size+=part.value.byteLength;if(size>2*1024*1024){finish(null);return;}chunks.push(part.value);}
+    }
     if(settled)return;
     const bytes=Buffer.concat(chunks.map(chunk=>Buffer.from(chunk)));
     if(bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) {
