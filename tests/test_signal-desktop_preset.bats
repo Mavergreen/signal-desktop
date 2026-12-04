@@ -9,8 +9,8 @@ setup() {
 }
 teardown() { [ -n "$WORK" ] && rm -rf "$WORK"; }
 
-@test "the package requires a Porthole with restart-safe notification navigation" {
-  grep -qF -- "--requires 'porthole>=20261202.4'" "$REPO/packaging/macos/build_pkg.sh"
+@test "the package requires the Porthole release with native controls and safe preset updates" {
+  grep -qF -- "--requires 'porthole>=20261204.1'" "$REPO/packaging/macos/build_pkg.sh"
 }
 
 @test "no hand-written requirement check is left to drift" {
@@ -32,7 +32,7 @@ teardown() { [ -n "$WORK" ] && rm -rf "$WORK"; }
   run env ROOT="$WORK/v" sh "$REPO/packaging/macos/postinstall-hook.sh"
   [ "$status" -eq 0 ]
   c="$WORK/v/usr/local/mavergreen/signal-desktop/share/porthole/presets/signal-desktop.conf"
-  [ "$(sed -n 1p "$WORK/args")" = "materialize $c --apps-dir $WORK/v/Applications" ] || { cat "$WORK/args"; return 1; }
+  [ "$(sed -n 1p "$WORK/args")" = "materialize $c --apps-dir $WORK/v/Applications --keep-existing-if-base-unavailable" ] || { cat "$WORK/args"; return 1; }
   # ...then builds the app in its own window before Installer finishes (Porthole skips this on another volume).
   [ "$(sed -n 2p "$WORK/args")" = "prepare-for-install --root $WORK/v --apps-dir $WORK/v/Applications $c" ] || { cat "$WORK/args"; return 1; }
 }
