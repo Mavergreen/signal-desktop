@@ -56,14 +56,20 @@ teardown() { [ -n "$WORK" ] && rm -rf "$WORK"; }
 }
 
 @test "an explicit Signal launch overrides the saved start-in-tray preference" {
+  # Execute only the app launch on the Mac. The badge service needs Linux D-Bus;
+  # its real startup is covered by Porthole's container integration test.
+  cp "$REPO/signal-desktop.conf" "$WORK/signal-desktop.conf"
+  printf '\nBADGES=\n' >> "$WORK/signal-desktop.conf"
   PORTHOLE_MATERIALIZE_NO_ICON=1 PORTHOLE_ICON_CACHE="$WORK/sys-icons" PORTHOLE_USER_ICON_CACHE="$WORK/user-icons" "$PORTHOLE_REPO/bin/porthole" \
-    materialize "$REPO/signal-desktop.conf" --apps-dir "$WORK/apps" >/dev/null
+    materialize "$WORK/signal-desktop.conf" --apps-dir "$WORK/apps" >/dev/null
   mkdir -p "$WORK/bin" "$WORK/home"
   printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/gnome-keyring-daemon"
   printf '#!/bin/sh\nprintf "%%s\\n" "$@"\n' > "$WORK/bin/signal-desktop"
   chmod +x "$WORK/bin/gnome-keyring-daemon" "$WORK/bin/signal-desktop"
-  run env HOME="$WORK/home" PATH="$WORK/bin:$PATH" sh \
-    "$WORK/apps/Linux Signal Desktop.app/Contents/Resources/signal-desktop/signal-desktop-child.sh"
+  child="$WORK/apps/Linux Signal Desktop.app/Contents/Resources/signal-desktop/signal-desktop-child.sh"
+  # The Mac checks the app arguments; portal/keyring startup is exercised on Linux.
+  awk '/^exec signal-desktop / { print; found=1 } END { if (!found) exit 1 }' "$child" > "$WORK/app-launch.sh"
+  run env HOME="$WORK/home" PATH="$WORK/bin:$PATH" sh "$WORK/app-launch.sh"
   [ "$status" -eq 0 ]
   # Signal's --use-tray-icon selects MinimizeToSystemTray before consulting its
   # saved MinimizeToAndStartInSystemTray setting: retain the tray, show on launch.
@@ -100,4 +106,21 @@ stub_updater() {
   files="$(lsbom -s "$WORK/x/mavericks-signal-desktop-component.pkg/Bom")"
   echo "$files" | grep -q 'Library/Application Support/Mavergreen/signal-desktop-updater.app/Contents/Info.plist$' || { echo "$files"; return 1; }
   echo "$files" | grep -q 'updatecheck.plist$' || { echo "$files"; return 1; }
+}
+
+@test "Signal package carries its local adapter and build parser" {
+  sh "$REPO/packaging/macos/build_pkg.sh" 0.0.0 "$WORK/out.pkg" >/dev/null
+  pkgutil --expand "$WORK/out.pkg" "$WORK/pkg"
+  files=$(lsbom -s "$WORK/pkg/mavericks-signal-desktop-component.pkg/Bom")
+  for item in porthole-signal-replies.cjs patch-signal-replies.cjs patch-signal-preferences.cjs porthole-signal-preferences.cjs patch-signal-sheet.cjs porthole-signal-sheet.cjs vendor/acorn.cjs vendor/acorn-LICENSE; do
+    [[ "$files" == *"presets/signal-desktop.assets/$item"* ]] || { echo "missing asset: $item"; return 1; }
+  done
+}
+@test "Signal image enables the adapter through its preset assets" {
+  PORTHOLE_MATERIALIZE_NO_ICON=1 "$PORTHOLE_REPO/bin/porthole" materialize "$REPO/signal-desktop.conf" --apps-dir "$WORK/apps" >/dev/null
+  file="$WORK/apps/Linux Signal Desktop.app/Contents/Resources/signal-desktop/Dockerfile"
+  grep -q 'COPY preset-assets/' "$file"
+  grep -q 'RUN node /usr/local/share/porthole/preset-assets/patch-signal-replies.cjs' "$file"
+  grep -q '&& node /usr/local/share/porthole/preset-assets/patch-signal-preferences.cjs' "$file"
+  grep -q '&& node /usr/local/share/porthole/preset-assets/patch-signal-sheet.cjs' "$file"
 }

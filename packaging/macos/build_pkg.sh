@@ -21,6 +21,7 @@ ROOT=$(mktemp -d "${TMPDIR:-/tmp}/sig-preset.XXXXXX")
 P="$ROOT/usr/local/mavergreen/signal-desktop/share/porthole/presets"
 install -d "$P"
 install -m 0644 "$REPO/signal-desktop.conf" "$P/signal-desktop.conf"
+cp -R "$REPO/signal-desktop.assets" "$P/signal-desktop.assets"
 # The release's version is part of the app's recipe: installing a release rebuilds the Linux app.
 printf 'APP_VERSION=%s\n' "$VERSION" >> "$P/signal-desktop.conf"
 if [ -f "$REPO/signal-desktop.menu.json" ]; then install -m 0644 "$REPO/signal-desktop.menu.json" "$P/signal-desktop.menu.json"; fi
@@ -28,7 +29,7 @@ if [ -f "$REPO/signal-desktop.menu.json" ]; then install -m 0644 "$REPO/signal-d
 SCR=$(mktemp -d "${TMPDIR:-/tmp}/sig-scripts.XXXXXX")
 set -- --stage "$ROOT" --product signal-desktop --name "Signal Desktop for Mavericks" \
   --version "$VERSION" --generated "Applications/Linux Signal Desktop.app" \
-  --requires 'porthole>=20261121.0' --postinstall-hook "$HERE/postinstall-hook.sh" \
+  --requires 'porthole>=20261204.1' --postinstall-hook "$HERE/postinstall-hook.sh" \
   --scripts-out "$SCR"
 # The Sparkle updater (build/build-updater.sh), and its daily check: releases reach installed Macs.
 if [ -n "${UPD_APP:-}" ]; then
