@@ -107,3 +107,20 @@ stub_updater() {
   echo "$files" | grep -q 'Library/Application Support/Mavergreen/signal-desktop-updater.app/Contents/Info.plist$' || { echo "$files"; return 1; }
   echo "$files" | grep -q 'updatecheck.plist$' || { echo "$files"; return 1; }
 }
+
+@test "Signal package carries its local adapter and build parser" {
+  sh "$REPO/packaging/macos/build_pkg.sh" 0.0.0 "$WORK/out.pkg" >/dev/null
+  pkgutil --expand "$WORK/out.pkg" "$WORK/pkg"
+  files=$(lsbom -s "$WORK/pkg/mavericks-signal-desktop-component.pkg/Bom")
+  for item in porthole-signal-replies.cjs patch-signal-replies.cjs patch-signal-preferences.cjs porthole-signal-preferences.cjs patch-signal-sheet.cjs porthole-signal-sheet.cjs vendor/acorn.cjs vendor/acorn-LICENSE; do
+    [[ "$files" == *"presets/signal-desktop.assets/$item"* ]] || { echo "missing asset: $item"; return 1; }
+  done
+}
+@test "Signal image enables the adapter through its preset assets" {
+  PORTHOLE_MATERIALIZE_NO_ICON=1 "$PORTHOLE_REPO/bin/porthole" materialize "$REPO/signal-desktop.conf" --apps-dir "$WORK/apps" >/dev/null
+  file="$WORK/apps/Linux Signal Desktop.app/Contents/Resources/signal-desktop/Dockerfile"
+  grep -q 'COPY preset-assets/' "$file"
+  grep -q 'RUN node /usr/local/share/porthole/preset-assets/patch-signal-replies.cjs' "$file"
+  grep -q '&& node /usr/local/share/porthole/preset-assets/patch-signal-preferences.cjs' "$file"
+  grep -q '&& node /usr/local/share/porthole/preset-assets/patch-signal-sheet.cjs' "$file"
+}

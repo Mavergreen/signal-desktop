@@ -1,4 +1,5 @@
 #!/bin/sh
+# platform: host-agnostic -- runs an isolated Docker fixture
 # Use the Signal image's Electron binary with synthetic frames and a private session.
 set -eu
 test_dir=$(cd "$(dirname "$0")" && pwd)

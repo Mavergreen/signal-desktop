@@ -1,3 +1,4 @@
+# platform: host-agnostic -- Python fixture for the isolated camera smoke test
 import concurrent.futures
 from pathlib import Path
 import socket
