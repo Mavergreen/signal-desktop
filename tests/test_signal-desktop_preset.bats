@@ -10,7 +10,7 @@ setup() {
 teardown() { [ -n "$WORK" ] && rm -rf "$WORK"; }
 
 @test "the package requires the Porthole release with native controls and safe preset updates" {
-  grep -qF -- "--requires 'porthole>=20261204.1'" "$REPO/packaging/macos/build_pkg.sh"
+  grep -qF -- "--requires 'porthole>=20261205.1'" "$REPO/packaging/macos/build_pkg.sh"
 }
 
 @test "no hand-written requirement check is left to drift" {
