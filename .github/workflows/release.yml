@@ -83,7 +83,7 @@ jobs:
   build:
     needs: version-check
     # Linux: the pinned clang22 cross-builds the updater against the 10.9 SDK and shipyard's stevedore
-    # seams make the pkg. The tests that read the pkg with Apple's tools run on 10.9 in vm-test.
+    # seams make the pkg. The tests that read the pkg with Apple's tools run on 10.9 in on-mavericks.
     runs-on: ubuntu-latest
     env:
       VER: ${{ needs.version-check.outputs.tag }}
@@ -110,7 +110,7 @@ jobs:
           path: ~/.cache/mavergreen-clang22
           key: clang22-${{ runner.os }}-${{ hashFiles('components/clang22/version') }}
 
-      # Every host-agnostic test runs here and none may skip; the macOS-only ones run in vm-test.
+      # Every host-agnostic test runs here and none may skip; the macOS-only ones run in on-mavericks.
       - name: Run the repo's tests
         run: sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh" --strict-host
 
@@ -185,7 +185,7 @@ jobs:
   # app with Porthole (checked out beside, as on a developer's box). bats is Debian's bats-core from
   # the runner's apt, unpacked; cmake and shipyard are the family's pkgs (build_pkg.sh finds shipyard
   # through shipyard-cmake). The guest has no git, so the pkg's file times come from SOURCE_DATE_EPOCH.
-  vm-test:
+  on-mavericks:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -258,7 +258,7 @@ jobs:
       SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
 
   publish:
-    needs: [version-check, build, vm-test, scan]
+    needs: [version-check, build, on-mavericks, scan]
     if: needs.version-check.outputs.publish == 'yes'
     permissions:
       contents: write
