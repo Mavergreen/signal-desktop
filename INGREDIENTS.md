@@ -21,7 +21,7 @@ names the release for the Signal version current at release time; it does not ha
 
 ## Trust
 
-- trust: deviates: porthole container trusts Debian ca-certificates only (QUEUE NEW)
+- trust: deviates: QUEUE 286: container apps trust Debian ca-certificates only
 
 ## Conformance deviations
 
