@@ -1,7 +1,8 @@
 #!/bin/sh
+# platform: host-agnostic -- requires APT and dpkg to verify and unpack the vendor package
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/signal-adapters.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 sh "$repo/build/render-preset.sh" > "$work/preset.conf"
 . "$work/preset.conf"

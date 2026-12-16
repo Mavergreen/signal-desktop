@@ -1,4 +1,5 @@
 #!/bin/sh
+# platform: host-agnostic
 set -eu
 assets=$(cd "$(dirname "$0")" && pwd)
 archive=${1:-/opt/Signal/resources/app.asar}

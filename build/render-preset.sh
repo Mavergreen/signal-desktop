@@ -1,4 +1,5 @@
 #!/bin/sh
+# platform: host-agnostic
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 upstream=$(cat "$repo/UPSTREAM_VERSION")
