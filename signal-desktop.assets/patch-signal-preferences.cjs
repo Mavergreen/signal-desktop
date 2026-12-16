@@ -110,16 +110,74 @@ function detachedSettingsRoute(next, settings, dispatch) {
   return `if(${next}.tab===${settings} && await ${STATE}?.route(${next},${settings},__portholeDestination,()=>{${dispatch}}))return;`;
 }
 
+function isDirectSettingsListener(node) {
+  return node?.type === 'CallExpression' && property(node.callee) === 'on' &&
+    property(node.callee.object) === 'ipcRenderer' && literalText(node.arguments[0]) === 'open-settings-tab';
+}
+
+function wrappedSettingsTransport({node, parents}, scope, source) {
+  const [initializer, block, statement, sequence, assignment, methods] = parents.slice(-6);
+  const [owner, declaration, binding, factory] = parents.slice(-10, -6);
+  const wrapper = node.value;
+  const register = wrapper.body;
+  const [channel, invoke] = register?.arguments ?? [];
+  const callback = wrapper.params?.[0];
+  if (owner !== scope?.body || declaration?.type !== 'VariableDeclaration' ||
+      binding.type !== 'VariableDeclarator' || binding.init !== factory ||
+      factory.type !== 'CallExpression' || factory.arguments.length !== 1 || factory.arguments[0] !== initializer ||
+      initializer?.type !== 'ArrowFunctionExpression' || initializer.async || initializer.body !== block ||
+      initializer.params.length || block.body.length !== 1 ||
+      statement.type !== 'ExpressionStatement' || statement.expression !== sequence ||
+      sequence.type !== 'SequenceExpression' || assignment.type !== 'AssignmentExpression' ||
+      assignment.operator !== '=' || assignment.right !== methods || methods.type !== 'ObjectExpression' ||
+      methods.properties.filter(method => key(method) === 'onOpenSettingsTab').length !== 1 ||
+      node.computed || node.kind !== 'init' || wrapper.type !== 'ArrowFunctionExpression' || wrapper.async ||
+      wrapper.params.length !== 1 || callback.type !== 'Identifier' ||
+      register?.type !== 'CallExpression' || register.optional || register.callee.type !== 'Identifier' ||
+      register.callee.name === callback.name || register.arguments.length !== 2 ||
+      literalText(channel) !== 'open-settings-tab' || invoke.type !== 'ArrowFunctionExpression' || invoke.async ||
+      invoke.params.length || invoke.body.type !== 'CallExpression' || invoke.body.optional ||
+      invoke.body.callee.name !== callback.name || invoke.body.arguments.length) {
+    throw Error('Unsupported Signal Settings listener wrapper');
+  }
+
+  const helper = one(scope.body.body.filter(statement =>
+    statement.type === 'FunctionDeclaration' && statement.id.name === register.callee.name));
+  const [event, listener] = helper.params;
+  const result = one(helper.body.body);
+  const returned = result.argument;
+  const [subscribe, release] = returned?.expressions ?? [];
+  const receiver = subscribe?.callee?.object;
+  const unsubscribe = release?.body?.body?.[0]?.expression;
+  const usesTransport = (call, method) => call?.type === 'CallExpression' && !call.optional &&
+    property(call.callee) === method && receiver &&
+    text(call.callee.object, source) === text(receiver, source) &&
+    call.arguments.length === 2 && call.arguments[0].name === event?.name &&
+    call.arguments[1].name === listener?.name;
+  if (helper.async || helper.generator || helper.params.length !== 2 ||
+      helper.params.some(param => param.type !== 'Identifier') || event.name === listener.name ||
+      result.type !== 'ReturnStatement' || returned?.type !== 'SequenceExpression' || returned.expressions.length !== 2 ||
+      receiver?.object?.type !== 'Identifier' || property(receiver) !== 'ipcRenderer' ||
+      helper.params.some(param => param.name === receiver.object.name) ||
+      !usesTransport(subscribe, 'on') || release?.type !== 'ArrowFunctionExpression' || release.async ||
+      release.params.length || release.body.body?.length !== 1 ||
+      !usesTransport(unsubscribe, 'removeListener')) {
+    throw Error('Unsupported Signal Settings listener transport');
+  }
+  return {end:assignment.end, receiver:text(receiver, source), wrapped:true};
+}
+
 function patchPreload(source) {
   if (source.includes(MARKER)) return source;
   source = patchSelectPortal(source);
-  const buttons=[], panels=[], portalCalls=[], renderers=[], ipc=[], routes=[];
+  const buttons=[], panels=[], portalCalls=[], renderers=[], ipc=[], wrappers=[], routes=[];
   walk(parse(source),(node,parents)=>{
     if (node.type === 'FunctionDeclaration' && hasText(node,'Preferences/makeSyncRequest: We are primary device; no sync requests!')) renderers.push(node);
+    if (node.type === 'Property' && key(node) === 'onOpenSettingsTab' &&
+        !isDirectSettingsListener(node.value?.body) && hasText(node.value, 'open-settings-tab')) wrappers.push({node,parents});
     if (node.type !== 'CallExpression') return;
     if (property(node.callee) === 'createPortal' && node.callee.object?.type === 'Identifier') portalCalls.push({node,parents});
-    if (property(node.callee) === 'on' && property(node.callee.object) === 'ipcRenderer' &&
-        literalText(node.arguments[0]) === 'open-settings-tab') ipc.push(node);
+    if (isDirectSettingsListener(node)) ipc.push(node);
     if (property(node.callee) === 'shouldCancelNavigation' &&
         field(node.arguments[0],'existingLocation') && field(node.arguments[0],'newLocation')) {
       const fn = parents.findLast(p=>p.type==='FunctionDeclaration');
@@ -153,7 +211,11 @@ function patchPreload(source) {
   const thunk=fn.body.body.find(n=>n.type==='ReturnStatement')?.argument?.body;
   const dispatch=thunk?.body?.at(-1);
   if (!dispatch || dispatch.type!=='ExpressionStatement' || !text(dispatch,source).includes('selectedLocation:')) throw Error('Unsupported Signal navigation dispatch');
-  const transport=one(ipc), ipcObject=text(transport.callee.object,source);
+  const transport=one([
+    ...ipc.map(node=>({end:node.end, receiver:text(node.callee.object,source)})),
+    ...wrappers.map(hook=>wrappedSettingsTransport(hook,scope,source)),
+  ]);
+  const ipcObject=transport.receiver;
   const settingsCode=text(settings,source), render=text(children,source);
   const tabs = one(component.body.body.filter(node => node.type === 'ReturnStatement' &&
     node.argument.start < panel.start && node.argument.end > panel.end)).argument;
@@ -167,7 +229,8 @@ function patchPreload(source) {
 ${MARKER}
 try{${STATE}=require(${JSON.stringify(MODULE)}).createRendererBridge(window)}catch{}
 `;
-  const open = `()=>window.Whisper?.events.emit("openSettingsTab")`;
+  const open = transport.wrapped ? `event=>${ipcObject}.emit("open-settings-tab",event)` :
+    `()=>window.Whisper?.events.emit("openSettingsTab")`;
   return edits(source,[
     [scope.body.start+1,scope.body.start+1,init],
     [component.body.start+1,component.body.start+1,`${STATE}?.useRevision(${hook});${react[0]}.useEffect(()=>{if(!${STATE})return;${STATE}.reportRendererMounted(true);return()=>${STATE}.reportRendererMounted(false)},[]);`],

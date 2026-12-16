@@ -11,9 +11,9 @@ tiny -- just the preset conf (`signal-desktop.conf`) + install scripts -- so mos
 | clang22 (the compiler for the Sparkle updater) | `components/clang22/version` — one `22.X.Y-mavericks.N` release tag | regex manager on `Mavergreen/clang-22` github-releases | `build/build-updater.sh` takes that release from shipyard's `fetch_clang22.sh` on any host; a bump rebuilds the updater in CI and ships with the next release |
 | shipyard (release tooling + gate) | `Mavergreen/shipyard@v1` (install action) | github-actions manager tracks the `@v1` tag | `@v1` is a moving tag |
 
-The container is `UPDATE=float` (see `signal-desktop.conf`): it installs whatever Signal currently
-ships (their apt repo is latest-only), so the pin never goes stale on a user's machine. `UPSTREAM_VERSION`
-names the release for the Signal version current at release time; it does not hard-pin apt.
+`build/render-preset.sh` pins the shipped container's Signal APT package to `UPSTREAM_VERSION`.
+The Linux build checks the shipped adapters against the exact package before a release can publish.
+On a clean build, the pinned package must still be available in Signal's APT repository.
 
 ## Versioning
 

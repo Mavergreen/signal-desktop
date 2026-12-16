@@ -4,7 +4,7 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Track Signal-Desktop stable releases into UPSTREAM_VERSION (the release name; the container floats to latest at first launch).",
+      "description": "Track stable Signal Desktop releases into UPSTREAM_VERSION, which pins the shipped APT recipe.",
       "managerFilePatterns": ["/^UPSTREAM_VERSION$/"],
       "matchStrings": ["^(?<currentValue>.+?)\\s*$"],
       "depNameTemplate": "signalapp/Signal-Desktop",

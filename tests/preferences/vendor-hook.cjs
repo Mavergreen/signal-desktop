@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const {EventEmitter} = require('node:events');
 const acorn = require('../../signal-desktop.assets/vendor/acorn.cjs');
 const {readArchive, walk, literalText} = require('../../signal-desktop.assets/patch-signal-replies.cjs');
 const {patchPreload} = require('../../signal-desktop.assets/patch-signal-preferences.cjs');
@@ -95,3 +96,40 @@ assert(guardIndex >= 0 && portalIndex > guardIndex, 'the vendor navigation guard
 assert.match(source.slice(navigationBody[portalIndex + 1].start, navigationBody[portalIndex + 1].end), /selectedLocation:/,
   'the original in-window dispatch remains the fallback');
 console.log('PASS installed navigation hook redirects only after the vendor guard');
+
+const wrappers = [];
+const openListeners = [];
+walk(tree, node => {
+  if (node.type === 'Property' && node.key.name === 'onOpenSettingsTab' &&
+      node.value.body?.type === 'CallExpression' && node.value.body.callee.type === 'Identifier' &&
+      literalText(node.value.body.arguments[0]) === 'open-settings-tab') wrappers.push(node.value);
+  if (node.type === 'CallExpression' && literalText(node.arguments[0]) === 'porthole:preferences-open' &&
+      node.callee.property?.name === 'on') openListeners.push(node);
+});
+assert.equal(openListeners.length, 1);
+if (wrappers.length) {
+  assert.equal(wrappers.length, 1);
+  const [wrapper] = wrappers;
+  const [open] = openListeners;
+  const transport = open.callee.object;
+  const ipc = new EventEmitter();
+  const subscribe = vm.runInNewContext(source.slice(wrapper.start, wrapper.end), {
+    [wrapper.body.callee.name](channel, listener) {
+      ipc.on(channel, listener);
+      return () => ipc.removeListener(channel, listener);
+    },
+  });
+  const handler = open.arguments[1];
+  const relay = vm.runInNewContext(source.slice(handler.start, handler.end), {
+    [transport.object.name]: {[transport.property.name]: ipc},
+  });
+  let navigations = 0;
+  const unsubscribe = subscribe(() => navigations++);
+  ipc.emit('open-settings-tab', {});
+  relay({});
+  assert.equal(navigations, 2, 'the detached command must invoke the original Settings callback');
+  unsubscribe();
+  relay({});
+  assert.equal(navigations, 2, 'the detached command respects the original unsubscribe');
+  console.log('PASS detached and built-in Settings dispatch through the same vendor listener');
+}

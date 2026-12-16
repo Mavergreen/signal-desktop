@@ -112,15 +112,20 @@ stub_updater() {
   sh "$REPO/packaging/macos/build_pkg.sh" 0.0.0 "$WORK/out.pkg" >/dev/null
   pkgutil --expand "$WORK/out.pkg" "$WORK/pkg"
   files=$(lsbom -s "$WORK/pkg/mavericks-signal-desktop-component.pkg/Bom")
-  for item in porthole-signal-replies.cjs patch-signal-replies.cjs patch-signal-preferences.cjs porthole-signal-preferences.cjs patch-signal-sheet.cjs porthole-signal-sheet.cjs vendor/acorn.cjs vendor/acorn-LICENSE; do
+  for item in apply-signal-adapters.sh porthole-signal-replies.cjs patch-signal-replies.cjs patch-signal-preferences.cjs porthole-signal-preferences.cjs patch-signal-sheet.cjs porthole-signal-sheet.cjs vendor/acorn.cjs vendor/acorn-LICENSE; do
     [[ "$files" == *"presets/signal-desktop.assets/$item"* ]] || { echo "missing asset: $item"; return 1; }
   done
 }
 @test "Signal image enables the adapter through its preset assets" {
-  PORTHOLE_MATERIALIZE_NO_ICON=1 "$PORTHOLE_REPO/bin/porthole" materialize "$REPO/signal-desktop.conf" --apps-dir "$WORK/apps" >/dev/null
+  sh "$REPO/packaging/macos/build_pkg.sh" 0.0.0 "$WORK/out.pkg" >/dev/null
+  pkgutil --expand "$WORK/out.pkg" "$WORK/pkg"
+  mkdir -p "$WORK/root"
+  (cd "$WORK/root" && gzip -dc "$WORK/pkg/mavericks-signal-desktop-component.pkg/Payload" | cpio -id --quiet)
+  preset="$WORK/root/usr/local/mavergreen/signal-desktop/share/porthole/presets/signal-desktop.conf"
+  PORTHOLE_MATERIALIZE_NO_ICON=1 PORTHOLE_ICON_CACHE="$WORK/sys-icons" PORTHOLE_USER_ICON_CACHE="$WORK/user-icons" \
+    "$PORTHOLE_REPO/bin/porthole" materialize "$preset" --apps-dir "$WORK/apps" >/dev/null
   file="$WORK/apps/Linux Signal Desktop.app/Contents/Resources/signal-desktop/Dockerfile"
   grep -q 'COPY preset-assets/' "$file"
-  grep -q 'RUN node /usr/local/share/porthole/preset-assets/patch-signal-replies.cjs' "$file"
-  grep -q '&& node /usr/local/share/porthole/preset-assets/patch-signal-preferences.cjs' "$file"
-  grep -q '&& node /usr/local/share/porthole/preset-assets/patch-signal-sheet.cjs' "$file"
+  grep -Fq "install -y --no-install-recommends signal-desktop=$(cat "$REPO/UPSTREAM_VERSION") " "$file"
+  grep -Fq 'RUN sh /usr/local/share/porthole/preset-assets/apply-signal-adapters.sh /opt/Signal/resources/app.asar' "$file"
 }

@@ -1,9 +1,8 @@
 name: release
 
 # mavericks-signal-desktop is a Porthole PRESET that PORTS Signal-Desktop, so it is versioned
-# <signal-version>-mavericks.N (UPSTREAM_VERSION = the Signal-Desktop version, Renovate-tracked;
-# the container floats to latest at first launch, so the version names the release rather than
-# hard-pinning apt). The shipped .pkg is tiny -- just the preset conf + install scripts -- so this
+# <signal-version>-mavericks.N (UPSTREAM_VERSION pins the Signal APT package and is tracked by Renovate).
+# The shipped .pkg is tiny -- just the preset conf + install scripts -- so this
 # only stages it (no compiler, no viewer, no container). The version is the declared port scheme's
 # (INGREDIENTS.md ## Versioning), derived once by version-check. Two entry points:
 #   - push to main        : build + gate; if UPSTREAM_VERSION has no release yet, auto-cut -mavericks.1
@@ -113,6 +112,9 @@ jobs:
       # Every host-agnostic test runs here and none may skip; the macOS-only ones run in on-mavericks.
       - name: Run the repo's tests
         run: sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh" --strict-host
+
+      - name: Check the shipped adapters against the pinned Signal package
+        run: sh build/check-signal-adapters.sh
 
       - name: clang22's Mach-O readers, for the steps that read the pkg
         run: |
