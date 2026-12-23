@@ -5,7 +5,9 @@ name: release
 # The shipped .pkg is tiny -- just the preset conf + install scripts -- so this
 # only stages it (no compiler, no viewer, no container). The version is the declared port scheme's
 # (INGREDIENTS.md ## Versioning), derived once by version-check. Two entry points:
-#   - push to main        : build + gate; if UPSTREAM_VERSION has no release yet, auto-cut -mavericks.1
+#   - push to main        : build + gate; shipyard's release-decision.sh publishes when the declared state
+#                           (INGREDIENTS.md) has no release yet: a new UPSTREAM_VERSION cuts -mavericks.1,
+#                           and a clang22 bump or own code cuts -mavericks.(N+1)
 #   - workflow_dispatch(local_release=true) : cut a -mavericks.(N+1) repackage
 
 on:
@@ -17,6 +19,10 @@ on:
     inputs:
       local_release:
         description: "Cut a local -mavericks.(N+1) repackage for the current Signal version"
+        type: boolean
+        default: false
+      reconcile:
+        description: "Set by the nightly reconcile backstop; decided like a push (release-decision.sh)"
         type: boolean
         default: false
 
@@ -66,16 +72,30 @@ jobs:
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           LOCAL_RELEASE: ${{ inputs.local_release }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          mode="$(sh "$SHIPYARD_SCRIPTS/release-mode.sh")"
-          t="$(sh "$SHIPYARD_SCRIPTS/release-version.sh" --product signal-desktop --mode "$mode")"
-          pub=no
-          if [ "$GITHUB_REF_NAME" = main ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            if [ "$mode" = local ] || ! git rev-parse -q --verify "refs/tags/$t" >/dev/null; then pub=yes; fi
+          # spec: mavergreen-conventions SKILL.md "A release is a declared state, not an event" -- release-decision.sh makes the
+          #       family's one publish decision: only main publishes; a person's local_release=true dispatch cuts N+1
+          #       ungated; a push, and the reconcile backstop's dispatch, publish when release-needed.sh --own-code
+          #       says the declared state has no release
+          sh "$SHIPYARD_SCRIPTS/release-decision.sh" --product signal-desktop --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/decision"
+          echo "::notice title=release decision::$(tr '\n' ' ' < "$RUNNER_TEMP/decision")"
+          get() { sed -n "s/^$1=//p" "$RUNNER_TEMP/decision"; }
+          t="$(get version)"; pub="$(get publish)"; mode="$(get mode)"
+          [ -n "$t" ] || { echo "::error::release-decision.sh derived no version"; exit 1; }
+          # spec: mavergreen-conventions SKILL.md "Every published version adds a release-notes/next/changes/<slug>" --
+          #       a pull request is held to what main's push would decide for its merge commit (release-decision.sh
+          #       --as-main): notes are required when merging it publishes; elsewhere the flag is empty, so unset
+          v="$t"; m="$mode"; if_merged=""
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            sh "$SHIPYARD_SCRIPTS/release-decision.sh" --product signal-desktop --repo "$GITHUB_REPOSITORY" --as-main > "$RUNNER_TEMP/as-main"
+            echo "::notice title=as-main decision::$(tr '\n' ' ' < "$RUNNER_TEMP/as-main")"
+            am() { sed -n "s/^as_main_$1=//p" "$RUNNER_TEMP/as-main"; }
+            v="$(am version)"; m="$(am mode)"; if_merged="$(am publish)"
           fi
-          sh "$SHIPYARD_SCRIPTS/check-release-version.sh" --product signal-desktop --version "$t" --sha "$GITHUB_SHA" \
-            --mode "$mode" --publishing "$pub"
+          sh "$SHIPYARD_SCRIPTS/check-release-version.sh" --product signal-desktop --version "$v" --sha "$GITHUB_SHA" --mode "$m" \
+            --publishing "$pub" --if-merged-publishes "$if_merged"
           { echo "tag=$t"; echo "publish=$pub"; echo "mode=$mode"; } >> "$GITHUB_OUTPUT"
           echo "version=$t publish=$pub mode=$mode"
 
@@ -145,6 +165,8 @@ jobs:
           sh "$SHIPYARD_SCRIPTS/release-notes.sh" \
             --tag "$VER" --version "$VER" \
             --product 'Linux Signal Desktop' --min-os 10.9.5 --out "$SIG_DIST_DIR/RELEASE_NOTES.md"
+          digest="$(sh "$SHIPYARD_SCRIPTS/release-state.sh")"
+          sh "$SHIPYARD_SCRIPTS/release-state-record.sh" --notes-file "$SIG_DIST_DIR/RELEASE_NOTES.md" --digest "$digest"
 
       - name: Sign the pkg and write the feed
         if: needs.version-check.outputs.publish == 'yes'
